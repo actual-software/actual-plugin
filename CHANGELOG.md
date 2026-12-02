@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Codex sessions report their end the way Claude Code sessions do. The plugin's Codex hooks now include `SessionEnd` (Codex 0.166 or later), so a Codex session sends `actual.session.ended`, always with the reason `other`, and signed in, the session's token totals per model, read from its rollout. Codex asks you once to trust the new hook. See [Hooks](https://docs.actual.ai/plugin/hooks)
+
 ### Changed
 - With Actual CLI 0.23.0 or later, when you're signed out, or signed in where your repository isn't in Actual AI, and a new decision looks like one already under `docs/adr/`, your agent shows you the match and asks what to do, and writes the new one only if you say to keep both. Before, it could tell you that keeping both needed a sign-in. Requested by @Tj-Github30 in [#201](https://github.com/actual-software/actual-plugin/issues/201). See [adr-draft](https://docs.actual.ai/plugin/skills/adr-draft)
 
