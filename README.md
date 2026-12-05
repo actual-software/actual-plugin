@@ -58,6 +58,8 @@ Run each command on its own, as a message in a Claude Code session:
 
 There's nothing to configure: every setting works as it is. If the installer says options are "not yet set" or shows a form of them, leave them as they are.
 
+If adding the marketplace fails with `Unrecognized key(s) in object: 'displayName'`, and the install then says plugin "actual" isn't found, your Claude Code is too old to read the marketplace file. Run `claude update`, then run the three commands again.
+
 The CLI keeps itself and the plugin up to date as each session starts. Optionally, to have Claude Code update the plugin as well, run `/plugin`, open the **Marketplaces** tab, select `actual-ai` and choose **Turn on auto-update** (**Enable auto-update** in older versions of Claude Code). [Updates in Claude Code](https://docs.actual.ai/install-plugin#updates-in-claude-code).
 
 #### Codex
