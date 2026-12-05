@@ -2696,6 +2696,86 @@ for cmd in \
   fi
 done
 
+# The CLI quotes a path with a character outside `A-Za-z0-9._/:=@+,-`, as
+# '<path>'. The hook takes that form only as the value of --repo or --rules-dir,
+# and only when the quoted path is this session's root.
+mk_root() {
+  mkdir -p "$1/.actual/rules" "$1/sub/.actual/rules"
+  git -C "$1" init -q
+  cp "${REPO_WITH_RULES}/.actual/rules/"*.md "$1/.actual/rules/"
+}
+for name in "my repo" "répo" "r(x)" "r#x" "~r" 'x$(id)' 'x;y' 'x*'; do
+  root="${ALLOW_BASE}/${name}"
+  mk_root "$root"
+  cmd="actual rules report-use --claude-session s1 --turn 3-0123abcd --repo '${root}' --none"
+  st=$(bash_call "$cmd" "" "$root")
+  if [ "$st" = "0" ] && [ "$(decision)" = "allow" ] && [ ! -s "${WORK}/err" ]; then
+    pass "allows a quoted root named: ${name}"
+  else
+    fail "must allow a quoted root named: ${name}" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
+  fi
+done
+QROOT="${ALLOW_BASE}/my repo"
+QS1T="actual rules report-use --claude-session s1 --turn 3-0123abcd"
+for args in "--repo '${QROOT}' --rules-dir '${QROOT}/sub/.actual/rules'" \
+  "--repo ${AREPO} --rules-dir '${AREPO}/sub/.actual/rules'"; do
+  root=$QROOT
+  case "$args" in "--repo ${AREPO} "*) root=$AREPO ;; esac
+  st=$(bash_call "$QS1T $args --claim api-errors-001=src/a.rs:1" "" "$root")
+  if [ "$st" = "0" ] && [ "$(decision)" = "allow" ]; then
+    pass "allows a quoted --rules-dir: $args"
+  else
+    fail "must allow a quoted --rules-dir: $args" "status=$st stdout=$(cat "${WORK}/out")"
+  fi
+done
+
+# Some of these stop at an earlier guard (a JSON escape, the backslash rule, the
+# root check): they pin that quoting opens nothing there either.
+mk_root "${ALLOW_BASE}/it's"
+for cmd in \
+  "$QS1T --repo '${QROOT}'\$(id) --none" \
+  "$QS1T --repo '${QROOT}''${QROOT}' --none" \
+  "$QS1T --repo '${QROOT}'x --none" \
+  "$QS1T --repo '${QROOT}'--none" \
+  "$QS1T --repo x'${QROOT}' --none" \
+  "$QS1T --repo '${AOUT}' --none" \
+  "$QS1T --repo \"${QROOT}\" --none" \
+  "$QS1T --repo '${QROOT}' --rules-dir \"${QROOT}/sub/.actual/rules\" --none" \
+  "$QS1T --repo '${QROOT}' --rules-dir '${AOUT}/.actual/rules' --none" \
+  "$QS1T --repo '${QROOT}' --claim 'a b'=c.rs:1" \
+  "$QS1T --repo '${QROOT}' --none --claim 'a'=c.rs:1" \
+  "actual rules report-use --claude-session 's1' --turn 3-0123abcd --repo '${QROOT}' --none" \
+  "actual rules report-use --claude-session s1 --turn '3-0123abcd' --repo '${QROOT}' --none" \
+  "$QS1T --repo '${QROOT}' '--none'" \
+  "$QS1T '--repo' '${QROOT}' --none" \
+  "$QS1T --repo '' --none" \
+  "$QS1T --repo '${QROOT}' --repo '${QROOT}' --none" \
+  "$QS1T --repo ${AREPO} --repo '${QROOT}' --none" \
+  "$QS1T --repo '${QROOT}' --none "; do
+  st=$(bash_call "$cmd" "" "$QROOT")
+  if [ "$st" = "0" ] && [ ! -s "${WORK}/out" ]; then
+    pass "no decision for a bad quoted form: ${cmd#"$QS1T "}"
+  else
+    fail "must make no decision for a bad quoted form: $cmd" "status=$st stdout=$(cat "${WORK}/out")"
+  fi
+done
+# An unterminated quote: without the closing-quote check, the rest of the
+# command would read as one path, and this root is named that way.
+mk_root "${ALLOW_BASE}/u --none"
+st=$(bash_call "$QS1T --repo '${ALLOW_BASE}/u --none" "" "${ALLOW_BASE}/u --none")
+if [ "$st" = "0" ] && [ ! -s "${WORK}/out" ]; then
+  pass "no decision for an unterminated quote"
+else
+  fail "must make no decision for an unterminated quote" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+# A root whose own name holds a quote stays refused: the CLI writes it as '\'' and a backslash is never allowed.
+st=$(bash_call "$QS1T --repo '${ALLOW_BASE}/it'\\''s' --none" "" "${ALLOW_BASE}/it's")
+if [ "$st" = "0" ] && [ ! -s "${WORK}/out" ]; then
+  pass "no decision when the root itself holds a quote"
+else
+  fail "must make no decision when the root holds a quote" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
 # canonical_dir resolves a `..` after a symlink the way the kernel does, so the
 # hook's view of a path matches the directory the CLI would open.
 got=$( . "${HOOKS_DIR}/lib/bootstrap.sh"; canonical_dir "${AREPO}/escape/.." )

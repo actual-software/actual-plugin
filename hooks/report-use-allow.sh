@@ -8,9 +8,12 @@
 # would ask the user's permission every turn. This hook allows exactly that
 # command and nothing else: the words `actual rules report-use`, then only the
 # flags report-use takes, each value made of letters, digits and `._/:=@+,-`.
-# A command holding anything else -- a pipe, `;`, `&&`, `$(...)`, a redirect,
-# a quote, a glob, a newline, an env assignment, another flag -- gets no
-# decision from this hook, so Claude Code's normal permission flow applies.
+# The CLI quotes a path outside that set, so --repo and --rules-dir may also
+# take `'<path>'`: one pair of single quotes around a path with no `'` in it,
+# then a space or the end. A command holding anything else outside such a
+# path -- a pipe, `;`, `&&`, `$(...)`, a redirect, any other quote, a glob, a
+# newline, an env assignment, another flag -- gets no decision from this hook,
+# so Claude Code's normal permission flow applies.
 #
 # The grant is also scoped to the question it answers: --repo must be this
 # session's repository root, --rules-dir (when given) must sit inside it, both
@@ -60,11 +63,38 @@ plain_absolute_path() {
   case "$1" in */..|*/../*) return 1 ;; esac
 }
 
+# Splits $1, the words after `actual rules report-use `, into the caller's
+# array `words`, left to right. A word is plain, or a `'<path>'` right after
+# --repo or --rules-dir. Returns 1 for anything else.
+split_words() {
+  local rest="$1" prev="" word plain='^[A-Za-z0-9._/:=@+,-]+' q="'"
+  words=()
+  while [ -n "$rest" ]; do
+    if [ "${rest:0:1}" = "$q" ]; then
+      case "$prev" in --repo|--rules-dir) ;; *) return 1 ;; esac
+      rest="${rest:1}"
+      word="${rest%%"$q"*}"
+      [ "$word" != "$rest" ] || return 1
+      rest="${rest:${#word}+1}"
+    elif [[ "$rest" =~ $plain ]]; then
+      word="${BASH_REMATCH[0]}"
+      rest="${rest:${#word}}"
+    else
+      return 1
+    fi
+    words+=("$word")
+    prev="$word"
+    [ -z "$rest" ] && return 0
+    [ "${rest:0:1}" = " " ] && [ -n "${rest:1}" ] || return 1
+    rest="${rest:1}"
+  done
+}
+
 # Prints the allow decision when $1, the raw payload, is a Bash call of exactly
 # the report-use form. Returns 1, printing nothing, otherwise.
 allow_report_use() {
   local LC_ALL=C
-  local payload="$1" tool command re word flag i
+  local payload="$1" tool command word flag i
   local -a words
   case "$payload" in
     *'"command":"actual rules report-use '*|*'"command": "actual rules report-use '*) ;;
@@ -79,12 +109,11 @@ allow_report_use() {
   command=$(extract_json_string_field "$payload" "command") || return 1
   case "$command" in *\\*) return 1 ;; esac
 
-  re='^actual rules report-use( [A-Za-z0-9._/:=@+,-]+)+$'
-  [[ "$command" =~ $re ]] || return 1
+  case "$command" in 'actual rules report-use '*) ;; *) return 1 ;; esac
+  split_words "${command#actual rules report-use }" || return 1
 
-  read -r -a words <<<"$command"
   local session="" turn="" repo="" rules=""
-  i=3
+  i=0
   while [ "$i" -lt "${#words[@]}" ]; do
     flag="${words[$i]}"
     case "$flag" in
