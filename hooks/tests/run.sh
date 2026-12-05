@@ -68,6 +68,7 @@ HOOK_ENV_UNSET=(
   -u ACTUAL_HOOKS -u ACTUAL_PLAN_GATE -u ACTUAL_PLAN_CHECK -u ACTUAL_IMPL_CHECK
   -u ACTUAL_RULES_BRIEF -u ACTUAL_RULES_BRIEF_READS -u ACTUAL_RULES_BRIEF_WRITES -u ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS
   -u ACTUAL_RULES_DIR -u ACTUAL_CLI_SUBPROCESS -u ACTUAL_SKILL_MOD_SESSION -u ACTUAL_PROMPT_RANK -u ACTUAL_UNATTENDED
+  -u ACTUAL_PRINT_MODE
   -u CLAUDE_PLUGIN_OPTION_ALLHOOKS -u CLAUDE_PLUGIN_OPTION_PLANCHECK -u CLAUDE_PLUGIN_OPTION_IMPLCHECK
   -u CLAUDE_PLUGIN_OPTION_BRIEFREADS -u CLAUDE_PLUGIN_OPTION_BRIEFWRITES -u CLAUDE_PLUGIN_OPTION_UNATTENDED
 )
@@ -2550,6 +2551,108 @@ if [ "$st" = "0" ] && [ "$(jq -s 'length' < "${WORK}/out")" = 1 ] && [ "$(stop_d
   pass "debug mode adds its line after the notice that rides on the question"
 else
   fail "debug line on a question with a notice" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+echo
+echo "=== impl-gate: the ADR question where only the last message is read ==="
+# `claude -p` prints only the agent's last message, and what the agent writes
+# after answering the question would replace its answer. There the question asks
+# it to end by giving its answer again; an interactive session gets it unchanged.
+NOTE='This run prints only your last message. After the command, end your turn by repeating, word for word, your final answer from before this question, and write nothing about this question.'
+ends_with_note() { [ "$(jq -r '.reason' "${WORK}/out" | tail -1)" = "$NOTE" ]; }
+has_note() { jq -r '.reason' "${WORK}/out" | grep -qF "$NOTE"; }
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass ACTUAL_PRINT_MODE=on)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ends_with_note \
+   && jq -r '.reason' "${WORK}/out" | head -1 | grep -q '^Which of these ADRs did you use this turn?' \
+   && jq -r '.reason' "${WORK}/out" | grep -A1 -x 'Answer with one command, then end your turn:' | grep -q '^actual rules report-use --claude-session test-session-stop-turn'; then
+  pass "ACTUAL_PRINT_MODE=on: the question keeps its text and ends asking for the answer again"
+else
+  fail "print mode must add the note after the whole question" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-block ACTUAL_PRINT_MODE=on)
+reason=$(jq -r '.reason' "${WORK}/out" 2>/dev/null)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ends_with_note \
+   && [ "${reason%%$'\n'*}" = "R-001 MUST: all persistence goes through the repository layer." ]; then
+  pass "ACTUAL_PRINT_MODE=on: a blocked turn keeps the judge's reason first and ends with the note"
+else
+  fail "print mode on a blocked turn" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-notice ACTUAL_PRINT_MODE=on)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ends_with_note \
+   && [ "$(jq -r '.systemMessage' "${WORK}/out")" = "No committed rule under .actual/rules/ applies to this diff." ]; then
+  pass "ACTUAL_PRINT_MODE=on: a question with a notice keeps the notice and gets the note"
+else
+  fail "print mode on a notice round" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=deny ACTUAL_PRINT_MODE=on)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ! has_note; then
+  pass "ACTUAL_PRINT_MODE=on: a deny that asks no question is left as it is"
+else
+  fail "the note belongs only to the ADR question" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass ACTUAL_UNATTENDED=on)
+if [ "$st" = "0" ] && ends_with_note; then
+  pass "unattended mode counts as a run that reads only the last message"
+else
+  fail "unattended mode must add the note" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass ACTUAL_UNATTENDED=on ACTUAL_PRINT_MODE=off)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ! has_note; then
+  pass "ACTUAL_PRINT_MODE=off wins over unattended mode"
+else
+  fail "ACTUAL_PRINT_MODE=off must leave the question unchanged" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+# Detection: the hook's parent is a process named claude, as Claude Code runs
+# it, started with or without -p. The fake is a script, so ps shows it as
+# `bash .../claude <flags>`, the shape node or bun running claude has too.
+FAKE_CLAUDE_DIR="${WORK}/fake-claude"
+mkdir -p "$FAKE_CLAUDE_DIR"
+printf '%s\n' '#!/usr/bin/env bash' 'bash "$HOOK_SCRIPT" < "$HOOK_PAYLOAD"' > "${FAKE_CLAUDE_DIR}/claude"
+chmod +x "${FAKE_CLAUDE_DIR}/claude"
+run_hook_under_claude() {
+  rm -rf "${WORK}/cache"
+  ( cd "$REPO_WITH_RULES" || exit 1
+    env "${HOOK_ENV_UNSET[@]}" \
+        PATH="${TESTS_DIR}/bin:${PATH}" \
+        CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" \
+        ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" \
+        ACTUAL_ADR_REFRESH_EVERY=0 \
+        ACTUAL_TEST_MODE=ask-pass \
+        HOOK_SCRIPT="${HOOKS_DIR}/impl-gate.sh" \
+        HOOK_PAYLOAD="${RESOLVED}/stop-turn.json" \
+        ${UNDER_CLAUDE_ENV:+"$UNDER_CLAUDE_ENV"} \
+        "${FAKE_CLAUDE_DIR}/claude" "$@" > "${WORK}/out" 2> "${WORK}/err" )
+  printf '%s' "$?"
+}
+
+for flag in -p --print; do
+  st=$(run_hook_under_claude --output-format json "$flag" "do the work")
+  if [ "$st" = "0" ] && ends_with_note; then
+    pass "under claude $flag the question asks for the answer again"
+  else
+    fail "claude $flag must be detected" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
+  fi
+done
+
+st=$(run_hook_under_claude --output-format stream-json --input-format stream-json --verbose)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ! has_note; then
+  pass "an interactive claude, as an IDE extension starts it, gets the question unchanged"
+else
+  fail "a claude without -p must not get the note" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(UNDER_CLAUDE_ENV=ACTUAL_PRINT_MODE=off run_hook_under_claude -p "do the work")
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ! has_note; then
+  pass "ACTUAL_PRINT_MODE=off wins over claude -p"
+else
+  fail "ACTUAL_PRINT_MODE=off must leave the question unchanged under claude -p" "status=$st stdout=$(cat "${WORK}/out")"
 fi
 
 # The Stop after the answer arrives with stop_hook_active: true. The hook does
