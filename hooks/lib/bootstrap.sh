@@ -1672,6 +1672,68 @@ show_override_command() {
   printf '%s%s%s' "$head" "$sentence" "$rest"
 }
 
+# --- The ADR question in a run that prints only the last message ---
+#
+# `claude -p` prints only the agent's last message. The ADR question continues a
+# turn the agent already ended with its answer, and the agent nearly always
+# writes a line about the question after it answers, which then replaces that
+# answer in the output. Where only the last message is read, the question asks
+# the agent to end by giving its answer again. An interactive session, where
+# that would show the answer twice, gets the question unchanged.
+
+# Added to the question's reason as a JSON string's raw text, so it holds no
+# quote, backslash or control character.
+LAST_MESSAGE_NOTE='This run prints only your last message. After the command, end your turn by repeating, word for word, your final answer from before this question, and write nothing about this question.'
+
+# True when only the agent's last message is read: ACTUAL_PRINT_MODE=on, or,
+# with the variable unset, unattended mode, or a Claude Code started with -p or
+# --print. ACTUAL_PRINT_MODE=off wins over both. Claude Code tells a hook
+# nothing about print mode (CLAUDE_CODE_ENTRYPOINT is inherited from whatever
+# started it), so this reads the arguments of the nearest ancestor that is
+# claude: the native binary, or node or bun running it.
+print_mode_on() {
+  case "${ACTUAL_PRINT_MODE:-}" in
+    on) return 0 ;;
+    off) return 1 ;;
+  esac
+  unattended_on && return 0
+  local pid=$PPID args word i is_claude
+  local -a words
+  for i in 1 2 3 4 5 6; do
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    args=$(ps -o args= -p "$pid" 2>/dev/null) || return 1
+    read -r -a words <<<"$args"
+    is_claude=""
+    for word in "${words[@]:0:2}"; do
+      case "${word##*/}" in claude|claude.exe|claude.js|cli.js) is_claude=1 ;; esac
+    done
+    if [ -n "$is_claude" ]; then
+      for word in "${words[@]}"; do
+        case "$word" in -p|--print) return 0 ;; esac
+      done
+      return 1
+    fi
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null) || return 1
+    pid=${pid//[[:space:]]/}
+  done
+  return 1
+}
+
+# Print the JSON-escaped reason $1, with LAST_MESSAGE_NOTE after it when it asks
+# the ADR question (actual-cli's fixed first sentence of it) and print_mode_on. Any other reason comes back unchanged.
+note_last_message() {
+  local reason="$1"
+  case "$reason" in
+    *'Which of these ADRs did you use this turn?'*)
+      if print_mode_on; then
+        printf '%s\\n\\n%s' "$reason" "$LAST_MESSAGE_NOTE"
+        return 0
+      fi
+      ;;
+  esac
+  printf '%s' "$reason"
+}
+
 # Classify and re-render `actual impl-check --claude-hook`'s PreToolUse-shaped
 # stdout ($1) into Stop's own JSON contract, printing the result (or nothing)
 # to stdout. Mirrors the allowlist plan-gate.sh applies inline to its own
@@ -1696,6 +1758,7 @@ render_stop_verdict() {
       reason=$(extract_json_string_field "$verdict" "permissionDecisionReason") || reason=""
       if [ -n "$reason" ]; then
         reason=$(show_override_command "$reason")
+        reason=$(note_last_message "$reason")
         if has_system_message "$trimmed" \
            && message=$(extract_json_string_field "$verdict" "systemMessage") \
            && [ -n "$message" ]; then
