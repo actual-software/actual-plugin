@@ -2559,8 +2559,9 @@ echo "=== impl-gate: the ADR question where only the last message is read ==="
 # after answering the question would replace its answer. There the question asks
 # it to end by giving its answer again; an interactive session gets it unchanged.
 NOTE='This run prints only your last message. After the command, end your turn by repeating, word for word, your final answer from before this question, and write nothing about this question.'
+BLOCK_NOTE='This run prints only your last message. After the command, end your turn with your final answer to the user again, updated for what you changed to fix the above, and write nothing about this question.'
 ends_with_note() { [ "$(jq -r '.reason' "${WORK}/out" | tail -1)" = "$NOTE" ]; }
-has_note() { jq -r '.reason' "${WORK}/out" | grep -qF "$NOTE"; }
+has_note() { jq -r '.reason' "${WORK}/out" | grep -qF -e "$NOTE" -e "$BLOCK_NOTE"; }
 
 st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass ACTUAL_PRINT_MODE=on)
 if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ends_with_note \
@@ -2573,9 +2574,13 @@ fi
 
 st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-block ACTUAL_PRINT_MODE=on)
 reason=$(jq -r '.reason' "${WORK}/out" 2>/dev/null)
-if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ends_with_note \
+# A blocked turn fixes the code after the question, so its answer from before
+# the fix may be out of date: it is asked for again, brought up to date.
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] \
+   && [ "$(printf '%s\n' "$reason" | tail -1)" = "$BLOCK_NOTE" ] \
+   && ! printf '%s\n' "$reason" | grep -qF "$NOTE" \
    && [ "${reason%%$'\n'*}" = "R-001 MUST: all persistence goes through the repository layer." ]; then
-  pass "ACTUAL_PRINT_MODE=on: a blocked turn keeps the judge's reason first and ends with the note"
+  pass "ACTUAL_PRINT_MODE=on: a blocked turn keeps the judge's reason first and asks for the answer updated for the fix"
 else
   fail "print mode on a blocked turn" "status=$st stdout=$(cat "${WORK}/out")"
 fi
@@ -2628,7 +2633,7 @@ run_hook_under_claude() {
         HOOK_SCRIPT="${HOOKS_DIR}/impl-gate.sh" \
         HOOK_PAYLOAD="${RESOLVED}/stop-turn.json" \
         ${UNDER_CLAUDE_ENV:+"$UNDER_CLAUDE_ENV"} \
-        "${FAKE_CLAUDE_DIR}/claude" "$@" > "${WORK}/out" 2> "${WORK}/err" )
+        "${FAKE_CLAUDE:-${FAKE_CLAUDE_DIR}/claude}" "$@" > "${WORK}/out" 2> "${WORK}/err" )
   printf '%s' "$?"
 }
 
@@ -2646,6 +2651,44 @@ if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ! has_note; then
   pass "an interactive claude, as an IDE extension starts it, gets the question unchanged"
 else
   fail "a claude without -p must not get the note" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+# A shell between claude and the hook, as a wrapper or `sh -c` puts there: the
+# trailing `:` keeps bash from handing its process over to the hook, so the
+# walk has to step up one parent to reach claude.
+printf '%s\n' '#!/usr/bin/env bash' 'bash -c '"'"'bash "$HOOK_SCRIPT" < "$HOOK_PAYLOAD"; :'"'" > "${FAKE_CLAUDE_DIR}/claude-via-shell"
+mkdir -p "${FAKE_CLAUDE_DIR}/via-shell"
+mv "${FAKE_CLAUDE_DIR}/claude-via-shell" "${FAKE_CLAUDE_DIR}/via-shell/claude"
+chmod +x "${FAKE_CLAUDE_DIR}/via-shell/claude"
+st=$(FAKE_CLAUDE="${FAKE_CLAUDE_DIR}/via-shell/claude" run_hook_under_claude -p "do the work")
+if [ "$st" = "0" ] && ends_with_note; then
+  pass "with a shell between claude -p and the hook, the walk steps up to claude"
+else
+  fail "the walk must step past an intermediate shell" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
+fi
+
+# claude -p as PID 1, as a container entrypoint runs it. A ps stand-in first
+# on PATH shows the hook's parent as a shell whose parent is PID 1, and PID 1
+# as claude -p with parent 0.
+FAKE_PS_DIR="${WORK}/fake-ps"
+mkdir -p "$FAKE_PS_DIR"
+cat > "${FAKE_PS_DIR}/ps" <<'PS'
+#!/usr/bin/env bash
+# ps -o <field>= -p <pid>
+field="${2%=}" pid="$4"
+case "$field:$pid" in
+  args:1) echo "claude -p do the work" ;;
+  ppid:1) echo "    0" ;;
+  args:*) echo "/bin/sh -c hook" ;;
+  ppid:*) echo "    1" ;;
+esac
+PS
+chmod +x "${FAKE_PS_DIR}/ps"
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass PATH="${FAKE_PS_DIR}:${TESTS_DIR}/bin:${PATH}")
+if [ "$st" = "0" ] && ends_with_note; then
+  pass "claude -p running as PID 1 is found"
+else
+  fail "the walk must read PID 1" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
 fi
 
 st=$(UNDER_CLAUDE_ENV=ACTUAL_PRINT_MODE=off run_hook_under_claude -p "do the work")

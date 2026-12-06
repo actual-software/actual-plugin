@@ -1681,16 +1681,23 @@ show_override_command() {
 # the agent to end by giving its answer again. An interactive session, where
 # that would show the answer twice, gets the question unchanged.
 
-# Added to the question's reason as a JSON string's raw text, so it holds no
-# quote, backslash or control character.
+# Added to the question's reason as a JSON string's raw text, so each holds no
+# quote, backslash or control character. On a pass, or a round that only
+# carried a notice, nothing changes after the question, so the agent repeats
+# the answer it already gave. On a blocked round it fixes the code first, and
+# an answer from before the fix could describe code that no longer exists, so
+# it gives its final answer again, brought up to date.
 LAST_MESSAGE_NOTE='This run prints only your last message. After the command, end your turn by repeating, word for word, your final answer from before this question, and write nothing about this question.'
+LAST_MESSAGE_NOTE_ON_BLOCK='This run prints only your last message. After the command, end your turn with your final answer to the user again, updated for what you changed to fix the above, and write nothing about this question.'
 
 # True when only the agent's last message is read: ACTUAL_PRINT_MODE=on, or,
 # with the variable unset, unattended mode, or a Claude Code started with -p or
 # --print. ACTUAL_PRINT_MODE=off wins over both. Claude Code tells a hook
 # nothing about print mode (CLAUDE_CODE_ENTRYPOINT is inherited from whatever
 # started it), so this reads the arguments of the nearest ancestor that is
-# claude: the native binary, or node or bun running it.
+# claude: the native binary, or node or bun running it. It looks at most six
+# processes up, PID 1 included, since a container can run claude -p as its
+# entrypoint; a parent of 0 ends the walk.
 print_mode_on() {
   case "${ACTUAL_PRINT_MODE:-}" in
     on) return 0 ;;
@@ -1700,7 +1707,7 @@ print_mode_on() {
   local pid=$PPID args word i is_claude
   local -a words
   for i in 1 2 3 4 5 6; do
-    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    case "$pid" in ''|*[!0-9]*|0) return 1 ;; esac
     args=$(ps -o args= -p "$pid" 2>/dev/null) || return 1
     read -r -a words <<<"$args"
     is_claude=""
@@ -1719,14 +1726,20 @@ print_mode_on() {
   return 1
 }
 
-# Print the JSON-escaped reason $1, with LAST_MESSAGE_NOTE after it when it asks
-# the ADR question (actual-cli's fixed first sentence of it) and print_mode_on. Any other reason comes back unchanged.
+# Print the JSON-escaped reason $1 with a last-message note after it, when it
+# asks the ADR question (actual-cli's fixed first sentence of it) and
+# print_mode_on: LAST_MESSAGE_NOTE_ON_BLOCK when it asks for the answer after a
+# fix (a blocked round), LAST_MESSAGE_NOTE otherwise. Any other reason comes
+# back unchanged.
 note_last_message() {
-  local reason="$1"
+  local reason="$1" note="$LAST_MESSAGE_NOTE"
   case "$reason" in
     *'Which of these ADRs did you use this turn?'*)
       if print_mode_on; then
-        printf '%s\\n\\n%s' "$reason" "$LAST_MESSAGE_NOTE"
+        case "$reason" in
+          *'After fixing the above, answer with one command'*) note="$LAST_MESSAGE_NOTE_ON_BLOCK" ;;
+        esac
+        printf '%s\\n\\n%s' "$reason" "$note"
         return 0
       fi
       ;;
