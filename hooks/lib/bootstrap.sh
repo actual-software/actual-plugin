@@ -1695,38 +1695,73 @@ show_override_command() {
 LAST_MESSAGE_NOTE='This run prints only your last message. After the command, end your turn by repeating, word for word, your final answer from before this question, and write nothing about this question.'
 LAST_MESSAGE_NOTE_ON_BLOCK='This run prints only your last message. After the command, end your turn with your final answer to the user again, updated for what you changed to fix the above, and write nothing about this question.'
 
+# Set WORDS to process $1's arguments and PARENT to its parent's pid, both
+# local to the caller. Where /proc/<pid>/cmdline exists (Linux), it is read
+# NUL-delimited, so each argument stays whole and no program runs; this is the
+# path minimal images without ps take. Elsewhere (macOS) ps gives the arguments
+# as one space-joined string, so a prompt's words are split there. Fails, and
+# so means "not print mode", when neither can be read.
+# ACTUAL_HOOK_PROC_DIR stands in for /proc in the tests.
+process_args() {
+  local pid="$1" proc="${ACTUAL_HOOK_PROC_DIR:-/proc}" arg="" key value
+  WORDS=()
+  PARENT=""
+  if [ -e "${proc}/${pid}/cmdline" ]; then
+    [ -r "${proc}/${pid}/cmdline" ] || return 1
+    while IFS= read -r -d '' arg; do
+      WORDS+=("$arg")
+    done <"${proc}/${pid}/cmdline"
+    [ -n "$arg" ] && WORDS+=("$arg")
+    while IFS=$': \t' read -r key value; do
+      if [ "$key" = "PPid" ]; then
+        PARENT=$value
+        break
+      fi
+    done <"${proc}/${pid}/status" 2>/dev/null
+    return 0
+  fi
+  arg=$(ps -o args= -p "$pid" 2>/dev/null) || return 1
+  read -r -a WORDS <<<"$arg"
+  PARENT=$(ps -o ppid= -p "$pid" 2>/dev/null) || return 1
+  PARENT=${PARENT//[[:space:]]/}
+}
+
 # True when only the agent's last message is read: ACTUAL_PRINT_MODE=on, or,
 # with the variable unset, unattended mode, or a Claude Code started with -p or
 # --print. ACTUAL_PRINT_MODE=off wins over both. Claude Code tells a hook
 # nothing about print mode (CLAUDE_CODE_ENTRYPOINT is inherited from whatever
 # started it), so this reads the arguments of the nearest ancestor that is
-# claude: the native binary, or node or bun running it. It looks at most six
-# processes up, PID 1 included, since a container can run claude -p as its
-# entrypoint; a parent of 0 ends the walk.
+# claude: the native binary, or node or bun running it (process_args). An
+# argument counts only when it is -p or --print as a whole, and none after a
+# `--` does. It looks at most six processes up, PID 1 included, since a
+# container can run claude -p as its entrypoint; a parent of 0 ends the walk.
 print_mode_on() {
   case "${ACTUAL_PRINT_MODE:-}" in
     on) return 0 ;;
     off) return 1 ;;
   esac
   unattended_on && return 0
-  local pid=$PPID args word i is_claude
-  local -a words
+  local pid=$PPID word i is_claude PARENT
+  local -a WORDS
   for i in 1 2 3 4 5 6; do
     case "$pid" in ''|*[!0-9]*|0) return 1 ;; esac
-    args=$(ps -o args= -p "$pid" 2>/dev/null) || return 1
-    read -r -a words <<<"$args"
-    is_claude=""
-    for word in "${words[@]:0:2}"; do
-      case "${word##*/}" in claude|claude.exe|claude.js|cli.js) is_claude=1 ;; esac
-    done
-    if [ -n "$is_claude" ]; then
-      for word in "${words[@]}"; do
-        case "$word" in -p|--print) return 0 ;; esac
+    process_args "$pid" || return 1
+    if [ "${#WORDS[@]}" -gt 0 ]; then
+      is_claude=""
+      for word in "${WORDS[@]:0:2}"; do
+        case "${word##*/}" in claude|claude.exe|claude.js|cli.js) is_claude=1 ;; esac
       done
-      return 1
+      if [ -n "$is_claude" ]; then
+        for word in "${WORDS[@]}"; do
+          case "$word" in
+            --) return 1 ;;
+            -p|--print) return 0 ;;
+          esac
+        done
+        return 1
+      fi
     fi
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null) || return 1
-    pid=${pid//[[:space:]]/}
+    pid=$PARENT
   done
   return 1
 }
