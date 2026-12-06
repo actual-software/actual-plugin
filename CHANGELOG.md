@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- In `claude -p` and other runs that print only the agent's last message, the end-of-turn ADR question no longer replaces the agent's answer. After a turn that changed files, the agent used to answer the question and then write a line about it, and that line was all `claude -p` printed. Where only the last message is read (Claude Code started with `-p` or `--print`, or unattended mode on), the question now asks the agent to end by repeating its answer; an interactive session gets the question as before. `ACTUAL_PRINT_MODE=on` or `=off` decides it by hand. See [Hooks](https://docs.actual.ai/plugin/hooks) and [Settings](https://docs.actual.ai/plugin/settings)
+- In `claude -p` and other runs that print only the agent's last message, the end-of-turn ADR question no longer replaces the agent's answer. After a turn that changed files, the agent used to answer the question and then write a line about it, and that line was all `claude -p` printed. Where only the last message is read (Claude Code started with `-p` or `--print`, or unattended mode on), the question now asks the agent to end by repeating its answer, or on a turn the check blocked, by giving it again updated for the fix; an interactive session gets the question as before. `ACTUAL_PRINT_MODE=on` or `=off` decides it by hand. See [Hooks](https://docs.actual.ai/plugin/hooks) and [Settings](https://docs.actual.ai/plugin/settings)
 
 ## [3.7.0] - 2026-12-07
 
