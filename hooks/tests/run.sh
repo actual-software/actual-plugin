@@ -75,7 +75,7 @@ HOOK_ENV_UNSET=(
   -u ACTUAL_HOOKS -u ACTUAL_PLAN_GATE -u ACTUAL_PLAN_CHECK -u ACTUAL_IMPL_CHECK
   -u ACTUAL_RULES_BRIEF -u ACTUAL_RULES_BRIEF_READS -u ACTUAL_RULES_BRIEF_WRITES -u ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS
   -u ACTUAL_RULES_DIR -u ACTUAL_CLI_SUBPROCESS -u ACTUAL_SKILL_MOD_SESSION -u ACTUAL_PROMPT_RANK -u ACTUAL_UNATTENDED
-  -u ACTUAL_PRINT_MODE
+  -u ACTUAL_PRINT_MODE -u ACTUAL_HOOK_PROC_DIR
   -u CLAUDE_PLUGIN_OPTION_ALLHOOKS -u CLAUDE_PLUGIN_OPTION_PLANCHECK -u CLAUDE_PLUGIN_OPTION_IMPLCHECK
   -u CLAUDE_PLUGIN_OPTION_BRIEFREADS -u CLAUDE_PLUGIN_OPTION_BRIEFWRITES -u CLAUDE_PLUGIN_OPTION_UNATTENDED
 )
@@ -2589,6 +2589,7 @@ reason=$(jq -r '.reason' "${WORK}/out" 2>/dev/null)
 if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] \
    && [ "$(printf '%s\n' "$reason" | tail -1)" = "$BLOCK_NOTE" ] \
    && ! printf '%s\n' "$reason" | grep -qF "$NOTE" \
+   && ! printf '%s\n' "$reason" | grep -qF "your final answer from before this question" \
    && [ "${reason%%$'\n'*}" = "R-001 MUST: all persistence goes through the repository layer." ]; then
   pass "ACTUAL_PRINT_MODE=on: a blocked turn keeps the judge's reason first and asks for the answer updated for the fix"
 else
@@ -2694,11 +2695,90 @@ case "$field:$pid" in
 esac
 PS
 chmod +x "${FAKE_PS_DIR}/ps"
-st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass PATH="${FAKE_PS_DIR}:${TESTS_DIR}/bin:${PATH}")
+# An empty stand-in for /proc sends the walk to ps, as on macOS.
+mkdir -p "${WORK}/no-proc"
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass ACTUAL_HOOK_PROC_DIR="${WORK}/no-proc" PATH="${FAKE_PS_DIR}:${TESTS_DIR}/bin:${PATH}")
 if [ "$st" = "0" ] && ends_with_note; then
   pass "claude -p running as PID 1 is found"
 else
   fail "the walk must read PID 1" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
+fi
+
+# Where /proc/<pid>/cmdline exists (Linux), the walk reads it instead of ps:
+# NUL-delimited, so each argument is whole, and no program runs. A stand-in
+# /proc lets this run anywhere: the fake claude writes its own entry, and with
+# VIA_SHELL a shell between it and the hook writes one naming claude as its
+# parent.
+FAKE_PROC="${WORK}/fake-proc"
+PROC_CLAUDE="${FAKE_CLAUDE_DIR}/proc/claude"
+mkdir -p "${FAKE_CLAUDE_DIR}/proc"
+cat > "$PROC_CLAUDE" <<'CLAUDE'
+#!/usr/bin/env bash
+mkdir -p "${FAKE_PROC}/$$"
+printf '%s\0' claude "$@" > "${FAKE_PROC}/$$/cmdline"
+printf 'Name:\tclaude\nPPid:\t0\n' > "${FAKE_PROC}/$$/status"
+if [ -n "${VIA_SHELL:-}" ]; then
+  CLAUDE_PID=$$ bash -c 'mkdir -p "${FAKE_PROC}/$$"
+    printf "%s\0" bash -c hook > "${FAKE_PROC}/$$/cmdline"
+    printf "PPid:\t%s\n" "$CLAUDE_PID" > "${FAKE_PROC}/$$/status"
+    bash "$HOOK_SCRIPT" < "$HOOK_PAYLOAD"; :'
+else
+  bash "$HOOK_SCRIPT" < "$HOOK_PAYLOAD"
+fi
+CLAUDE
+chmod +x "$PROC_CLAUDE"
+# A ps that fails as a missing one does, first on PATH: the /proc path needs none.
+NO_PS_DIR="${WORK}/no-ps"
+mkdir -p "$NO_PS_DIR"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 127' > "${NO_PS_DIR}/ps"
+chmod +x "${NO_PS_DIR}/ps"
+run_hook_under_proc_claude() {
+  local via="$1"
+  shift
+  rm -rf "${WORK}/cache" "$FAKE_PROC"
+  mkdir -p "$FAKE_PROC"
+  ( cd "$REPO_WITH_RULES" || exit 1
+    env "${HOOK_ENV_UNSET[@]}" \
+        PATH="${NO_PS_DIR}:${TESTS_DIR}/bin:${PATH}" \
+        CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" \
+        ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" \
+        ACTUAL_ADR_REFRESH_EVERY=0 \
+        ACTUAL_TEST_MODE=ask-pass \
+        ACTUAL_HOOK_PROC_DIR="$FAKE_PROC" \
+        FAKE_PROC="$FAKE_PROC" \
+        VIA_SHELL="$via" \
+        HOOK_SCRIPT="${HOOKS_DIR}/impl-gate.sh" \
+        HOOK_PAYLOAD="${RESOLVED}/stop-turn.json" \
+        "$PROC_CLAUDE" "$@" > "${WORK}/out" 2> "${WORK}/err" )
+  printf '%s' "$?"
+}
+
+st=$(run_hook_under_proc_claude "" -p "do the work")
+if [ "$st" = "0" ] && ends_with_note; then
+  pass "/proc: claude -p is found with no ps at all"
+else
+  fail "/proc must find claude -p without ps" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
+fi
+
+st=$(run_hook_under_proc_claude 1 --print "do the work")
+if [ "$st" = "0" ] && ends_with_note; then
+  pass "/proc: through a shell, the walk reads the shell's PPid and reaches claude --print"
+else
+  fail "/proc must step up through a shell" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
+fi
+
+st=$(run_hook_under_proc_claude "" "add a --print option to the export command")
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ! has_note; then
+  pass "/proc: a prompt with --print in it is one argument, so an interactive session gets no note"
+else
+  fail "/proc must not read a prompt's words as flags" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook_under_proc_claude "" --model sonnet -- -p)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ! has_note; then
+  pass "/proc: nothing after -- counts as a flag"
+else
+  fail "an argument after -- must not count" "status=$st stdout=$(cat "${WORK}/out")"
 fi
 
 st=$(UNDER_CLAUDE_ENV=ACTUAL_PRINT_MODE=off run_hook_under_claude -p "do the work")

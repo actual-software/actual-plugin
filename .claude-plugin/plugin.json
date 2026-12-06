@@ -91,7 +91,7 @@
       "type": "boolean",
       "title": "Governance: approve plans for an unattended agent",
       "default": false,
-      "description": "Answer Claude Code's plan dialog for the agent, so a session nobody is watching never waits on it. The plan check still runs first: a conflicting plan is denied and revised, and only a plan it passes (or could not check) is approved; with the plan check switched off, every plan is. Also turns off the denial dialog, whatever the row above says. Approves in any repository while on. ACTUAL_UNATTENDED=on or =off wins over this setting."
+      "description": "Answer Claude Code's plan dialog for the agent, so a session nobody is watching never waits on it. The plan check still runs first: a conflicting plan is denied and revised, and only a plan it passes (or could not check) is approved; with the plan check switched off, every plan is. Also turns off the denial dialog, whatever the row above says, and, as in claude -p, asks the agent to end a turn that changed files by repeating its answer after the end-of-turn ADR question (ACTUAL_PRINT_MODE=off stops that). Approves in any repository while on. ACTUAL_UNATTENDED=on or =off wins over this setting."
     }
   }
 }
