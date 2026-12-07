@@ -27,13 +27,15 @@
 #
 # Codex (ACTUAL_HOOK_HOST=codex) registers it on PermissionRequest for Bash
 # instead, which Codex raises only when it is about to ask the user. It raises it
-# for a shell escalation and for a managed-network approval, which arrives as
-# tool_name "Bash" with the command that asked in tool_input.command and
-# tool_input.description "network-access <target>". Both are answered for the
-# exact report-use command, and only for it: an escalation already runs the
-# command outside the sandbox, network included, so the network approval for
-# that same command grants nothing more. The description is never read. The
-# checks are the same; only the envelope's event and the reply differ.
+# for a shell escalation, whose tool_input.description is the agent's
+# justification, and for a managed-network approval, which arrives as tool_name
+# "Bash" with tool_input.description "network-access <target>". Only the
+# escalation is answered, for the exact report-use command. A network approval's
+# command is the call Codex attributed the request to: when a request carries no
+# execution id, Codex picks the single active call, so the request may come from
+# another process and go to any host. It gets no decision, so the user sees it,
+# and so does an envelope with more than one description key. The checks are
+# otherwise the same; only the envelope's event and the reply differ.
 # Codex's PreToolUse documents no plain allow, and its PermissionRequest
 # reply is {"hookSpecificOutput":{"hookEventName":"PermissionRequest",
 # "decision":{"behavior":"allow"}}}, with no key Codex does not know (its parser
@@ -121,6 +123,16 @@ allow_report_use() {
   if is_codex_host; then
     has_one_key "$payload" "hook_event_name" || return 1
     [ "$(extract_json_string_field "$payload" "hook_event_name")" = "PermissionRequest" ] || return 1
+    # A managed-network approval names the call Codex attributed the request
+    # to, which need not be the one that made it, so it stays with the user.
+    case "$payload" in
+      *'"description"'*)
+        has_one_key "$payload" "description" || return 1
+        case "$(extract_json_string_field "$payload" "description")" in
+          'network-access '*) return 1 ;;
+        esac
+        ;;
+    esac
   fi
   has_one_key "$payload" "command" || return 1
   has_one_key "$payload" "session_id" || return 1
