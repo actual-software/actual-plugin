@@ -26,9 +26,15 @@
 # too large for it, is turned away before any per-character work.
 #
 # Codex (ACTUAL_HOOK_HOST=codex) registers it on PermissionRequest for Bash
-# instead, which Codex raises only when it is about to ask the user to approve a
-# command. The checks are the same; only the envelope's event and the reply
-# differ. Codex's PreToolUse documents no plain allow, and its PermissionRequest
+# instead, which Codex raises only when it is about to ask the user. It raises it
+# for a shell escalation and for a managed-network approval, which arrives as
+# tool_name "Bash" with the command that asked in tool_input.command and
+# tool_input.description "network-access <target>". Both are answered for the
+# exact report-use command, and only for it: an escalation already runs the
+# command outside the sandbox, network included, so the network approval for
+# that same command grants nothing more. The description is never read. The
+# checks are the same; only the envelope's event and the reply differ.
+# Codex's PreToolUse documents no plain allow, and its PermissionRequest
 # reply is {"hookSpecificOutput":{"hookEventName":"PermissionRequest",
 # "decision":{"behavior":"allow"}}}, with no key Codex does not know (its parser
 # fails a hook run on one). Any other event under Codex gets no decision.
