@@ -17,7 +17,7 @@ When the plugin gains another component either agent loads, such as an `agents/`
 
 Everything else can merge without a bump, because none of it changes what runs in a session. That covers the tests that sit under `hooks/` (`hooks/tests/` and the `*.test.ts` files) and the docs.
 
-A pull request that raises the version needs an approving review from a teammate, because [`.github/CODEOWNERS`](.github/CODEOWNERS) owns `.claude-plugin/` and `.codex-plugin/`. It owns `.github/workflows/` too, since a workflow on `main` can use the app key that tags releases, so a pull request that changes a workflow needs one as well. Any other pull request can merge without one.
+Every pull request needs an approving review from someone other than the person who pushed last. A pull request that raises the version needs that review from a code owner, because [`.github/CODEOWNERS`](.github/CODEOWNERS) owns `.claude-plugin/` and `.codex-plugin/`. It owns `.github/workflows/` too, since a workflow on `main` can use the app key that tags releases, so a pull request that changes a workflow needs a code owner's review as well.
 
 ### Keep the Codex hook entries stable
 
@@ -54,3 +54,13 @@ Merging a version bump to `main` also tags it and publishes a GitHub Release for
 Tag Release does nothing when the version's tag already exists, as after a manifest change that keeps the version. It fails, and tags nothing, when the two manifests carry different versions, when the version isn't newer than the latest release, or when `CHANGELOG.md` has no notes under the version's heading. A version whose run failed that way gets no tag, so fix the cause in a pull request that raises the version again. Release publishes only a tag that is on `main`, matches both manifests and is newer than the latest release. A tag ending in `-alpha`, `-beta`, `-rc` or `-test`, with or without a number after it, publishes nothing.
 
 A pull request that changes either manifest, `CHANGELOG.md` or a release workflow runs Release as a dry run. It reads the version and writes the notes the release would carry to the run's summary, so a missing section shows up before the merge, and it publishes nothing.
+
+## What happens to your pull request
+
+A maintainer reviews your pull request, reproduces the problem it fixes and may ask you for changes. To land it, we open a pull request of our own that starts at your exact commits and adds ours on top, such as the version bump, a changelog line or a test. Your commits keep you as their author, and our pull request's title and description name you and the pull request it lands.
+
+`main` merges by rebase through a merge queue, so your commits reach `main` with new SHAs and GitHub doesn't mark your pull request as merged. Once ours merges, we close yours with a comment that links it and lists each of your commits' old and new SHAs.
+
+If `main` has moved and your branch conflicts with it, we'll ask you to rebase. If we rebase it for you instead, we keep you as the author, change only the conflicting lines and list them in our pull request's description.
+
+For your commits to count toward your GitHub profile, their email has to be one you've added under GitHub Settings → Emails.
