@@ -1,13 +1,14 @@
 {
-  "session_id": "01a1c2fe-a843-7991-862e-b76a1d09c348",
-  "turn_id": "01a1c2fe-a95b-7861-9799-a1738d81c1c9",
+  "session_id": "01a24ee9-11dc-72c3-9b0b-f1a7264b2cc0",
+  "turn_id": "01a24ee9-11ec-7572-b3d3-2584dcabc8a0",
   "transcript_path": "__FIXTURE_DIR__/codex-transcript-default.jsonl",
   "cwd": "__REPO_ROOT__",
+  "hook_event_name": "PermissionRequest",
   "model": "gpt-6-luna",
   "permission_mode": "default",
-  "hook_event_name": "PermissionRequest",
   "tool_name": "Bash",
   "tool_input": {
-    "command": "actual rules report-use --claude-session 01a1c2fe-a843-7991-862e-b76a1d09c348 --turn 1-0123abcd --repo __REPO_ROOT__ --none"
+    "command": "actual rules report-use --claude-session 01a24ee9-11dc-72c3-9b0b-f1a7264b2cc0 --turn 1-0123abcd --repo __REPO_ROOT__ --none",
+    "description": "Record which ADRs shaped this turn"
   }
 }
