@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [3.6.1] - 2026-12-06
 
 ### Fixed
-- When your repository's path has a space or another character the shell needs quoted, such as `~/My Projects/app`, the agent's answer to the end-of-turn ADR question is no longer held for a permission prompt (or denied and lost in `claude -p`). The hook now accepts the quoted `--repo` and `--rules-dir` paths the actual CLI writes, only when the path is this session's repository. A path that itself holds a `'`, `"` or `\` still asks you. See [Hooks](https://docs.actual.ai/plugin/hooks)
+- When your repository's path has a space or another character the shell needs quoted, such as `~/My Projects/app`, the agent's answer to the end-of-turn ADR question is no longer held for a permission prompt (or denied and lost in `claude -p`). The hook now accepts the quoted `--repo` and `--rules-dir` paths the actual CLI writes, only when `--repo` is this session's repository and `--rules-dir` sits inside it. A path that itself holds a `'`, `"` or `\` still asks you. See [Hooks](https://docs.actual.ai/plugin/hooks)
 
 ## [3.6.0] - 2026-12-02
 
