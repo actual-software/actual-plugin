@@ -156,14 +156,19 @@ rules_dir() {
 
 # Count the *.md rule files in a directory. Top level only -- the observed
 # `.actual/rules/` layout is flat. Prints 0 for a missing or empty directory.
+# Only regular files that are not symlinks count: the CLI skips symlinks
+# (collect_rule_files in actual-cli's src/rules/discover.rs) and cannot read a
+# directory or FIFO as a rule, so none of them may make a repository governed
+# and block the hooks (#114).
 rules_count() {
   local dir="$1"
   [ -d "$dir" ] || { printf '0'; return 0; }
 
   local f count=0
   for f in "$dir"/*.md; do
-    # Guards the literal glob pattern when nothing matches (no nullglob in bash 3.2).
-    [ -e "$f" ] && count=$((count + 1))
+    # -f also guards the literal glob pattern when nothing matches (no nullglob
+    # in bash 3.2).
+    [ -f "$f" ] && [ ! -L "$f" ] && count=$((count + 1))
   done
   printf '%s' "$count"
 }

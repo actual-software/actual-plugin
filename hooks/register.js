@@ -863,7 +863,12 @@ async function resolveRulesDir($, sessionId, cwd) {
 }
 
 // The rules directory, but only when it holds a rule file -- rules_present in
-// bootstrap.sh, counting the same way: top-level `*.md` entries. Null means
+// bootstrap.sh, counting the same way: top-level `*.md` regular files that
+// are not symlinks (the CLI skips symlinks and cannot read a directory or
+// FIFO as a rule). A listing's `kind` does not
+// follow links (probed on 2.1.336: a directory is 'dir', a FIFO or any symlink
+// 'other'), so 'file' is exactly that, and a directory named *.md no longer
+// makes a repository governed (#114). Null means
 // this repository has nothing to govern against, and every handler below must
 // then be a silent no-op: no CLI spawn, no record, no transcript line, no
 // pane. Installing the plugin must not be visible in unrelated repositories.
@@ -881,8 +886,8 @@ async function governedRulesDir($, sessionId, cwd) {
   } catch {
     return null;
   }
-  const names = (entries ?? []).map((entry) => entry.name).filter((name) => name.endsWith('.md'));
-  const files = (entries ?? []).filter((entry) => entry.name.endsWith('.md'));
+  const files = (entries ?? []).filter((entry) => entry.kind === 'file' && entry.name.endsWith('.md'));
+  const names = files.map((entry) => entry.name);
   ruleFileListing.set(rulesDir, {
     names,
     signature: files.map((f) => `${f.name}:${f.size}:${f.mtimeMs}`).join('\n'),
