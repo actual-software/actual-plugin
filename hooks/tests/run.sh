@@ -52,6 +52,13 @@ These rules are ALWAYS ACTIVE for all data access code in the project.
 ### Rules
 **R-001** MUST: all persistence goes through the repository layer.
 EOF
+# Entries named *.md that the CLI does not read as rules (#114): a directory, a
+# FIFO, and a symlink to a real rule file.
+REPO_FAKE_RULES="${WORK}/fake-rules"
+mkdir -p "${REPO_FAKE_RULES}/.actual/rules/fake.md"
+git -C "${REPO_FAKE_RULES}" init -q
+mkfifo "${REPO_FAKE_RULES}/.actual/rules/pipe.md"
+ln -s "${REPO_WITH_RULES}/.actual/rules/cross-cutting-persistence-abc123.md" "${REPO_FAKE_RULES}/.actual/rules/link.md"
 
 # Materialize fixtures with real absolute paths substituted in.
 RESOLVED="${WORK}/fixtures"
@@ -354,10 +361,13 @@ while read -r host event script fixture; do
   [ "$host $script" = "claude turn-start.sh" ] && [ "$a" = context ] && a=none
   NO_CLI=1 gate_run "$host" "$script" "$fixture" "$REPO_WITH_RULES" ACTUAL_PLAN_GATE=off >/dev/null
   b=$(gate_shape)
-  if [ "$a" = none ] && [ "$b" = none ]; then
-    pass "no rules, and ACTUAL_PLAN_GATE=off: ${host} ${event} (${script}) silent without a CLI"
+  NO_CLI=1 gate_run "$host" "$script" "$fixture" "$REPO_FAKE_RULES" >/dev/null
+  c=$(gate_shape)
+  [ "$host $script" = "claude turn-start.sh" ] && [ "$c" = context ] && c=none
+  if [ "$a" = none ] && [ "$b" = none ] && [ "$c" = none ]; then
+    pass "no rules, only non-rule *.md entries, and ACTUAL_PLAN_GATE=off: ${host} ${event} (${script}) silent without a CLI"
   else
-    fail "no rules / ACTUAL_PLAN_GATE=off: ${host} ${event} (${script})" "no-rules=[$a] off=[$b]"
+    fail "no rules / non-rule *.md entries / ACTUAL_PLAN_GATE=off: ${host} ${event} (${script})" "no-rules=[$a] fake-rules=[$c] off=[$b]"
   fi
 done <<<"$GATE_HOOKS"
 

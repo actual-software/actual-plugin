@@ -44,7 +44,8 @@ function harness(
     // Entry names $.fs.list returns for the rules directory. Default: one rule
     // file, so the repo is governed; `[]` is a repo with nothing to govern, and
     // `null` a rules directory that does not exist, so the listing rejects.
-    rules?: string[] | null;
+    // An entry is a regular file unless given as `{ name, kind }`.
+    rules?: (string | { name: string; kind: string; isLink?: boolean })[] | null;
     // Collects every $.fs.list path, so a test can see the rules dir checked.
     listed?: string[];
     // Collects every spawn, git and CLI alike, as `{ argv, init }`.
@@ -121,8 +122,16 @@ function harness(
   on('fs.list', async (_$: any, e: any) => {
     opts.listed?.push(e.path);
     if (opts.rules === null) throw new Error(`ENOENT: ${e.path}`);
-    const names = opts.rules ?? ['R-001.md'];
-    return { value: names.map((name) => ({ name, kind: 'file', size: 1, mtimeMs: opts.ruleMtime?.() ?? 0, isLink: false })) };
+    const entries = opts.rules ?? ['R-001.md'];
+    return {
+      value: entries.map((entry) => ({
+        kind: 'file',
+        size: 1,
+        mtimeMs: opts.ruleMtime?.() ?? 0,
+        isLink: false,
+        ...(typeof entry === 'string' ? { name: entry } : entry),
+      })),
+    };
   });
   on('fs.read', async (_$: any, e: any) => {
     // The plugin's own manifest, which every CLI spawn takes its version from.
@@ -1815,10 +1824,19 @@ test('a Read in a repo with no rule files spawns nothing', async (fire: any, on:
   expect(runs.length).toBe(0);
 });
 
-test('only *.md entries count as rule files', async (fire: any, on: any) => {
-  // The same count rules_count makes: a README.txt or a stray directory does
-  // not make a repository governed.
-  const runs = harness(on, { rules: ['README.txt', '.DS_Store'] });
+test('only *.md regular files count as rule files', async (fire: any, on: any) => {
+  // The same count rules_count makes: a README.txt, or a directory, FIFO or
+  // symlink named *.md (#114), does not make a repository governed. The kinds
+  // are what Claude Code 2.1.336 lists for each.
+  const runs = harness(on, {
+    rules: [
+      'README.txt',
+      '.DS_Store',
+      { name: 'fake.md', kind: 'dir' },
+      { name: 'pipe.md', kind: 'other' },
+      { name: 'link.md', kind: 'other', isLink: true },
+    ],
+  });
 
   await fire.tool.call({ tool: 'Bash', command: 'cat src/a.ts', tool_use_id: 'u_3' });
   expect(runs.length).toBe(0);

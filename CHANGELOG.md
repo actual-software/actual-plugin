@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A folder, symlink or anything else named `*.md` under `.actual/rules/` that isn't a regular file no longer counts as a rule file; the actual CLI reads no rule from it either. Before, a repository with only such an entry was treated as governed, so without the CLI installed your prompts were blocked. A rule file that is a symlink, which the CLI skips, no longer counts either. Reported by @Habieeb (#114). See [When the plugin blocks](https://docs.actual.ai/plugin/hooks#when-the-plugin-blocks)
+
 ## [3.6.1] - 2026-12-07
 
 ### Fixed
