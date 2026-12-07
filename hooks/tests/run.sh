@@ -2880,8 +2880,9 @@ fi
 
 # Codex: the same grant on PermissionRequest, which Codex raises only when it is
 # about to ask the user, in the one reply shape Codex's schema accepts for it.
-# The envelope is fixtures/codex-permissionrequest-bash.json, built from the
-# permission-request.command.input schema Codex CLI 0.166.0 embeds.
+# The envelope is fixtures/codex-permissionrequest-bash.json, captured from Codex
+# CLI 0.174.0 asking to run the answer outside the sandbox (description is the
+# agent's justification).
 CX_ALLOW='{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
 # Run the hook as Codex does on the Bash command $1, for the event $2 (default
 # PermissionRequest) from the repository $3 (default $AREPO).

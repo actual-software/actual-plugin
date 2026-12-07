@@ -857,10 +857,9 @@ bash hooks/tests/run.sh
 Runs the full decision matrix (no-op, missing binary, old CLI, pass, deny, crash)
 against recorded hook payloads and a fake CLI, for `plan-gate.sh`, `plan-approval.sh`
 and `impl-gate.sh`, under Claude Code and, from `hooks/tests/codex.sh`, under Codex with
-the envelopes captured from Codex CLI 0.167.0. The one exception is the `PermissionRequest`
-envelope (`fixtures/codex-permissionrequest-bash.json`), built from the schema Codex CLI
-0.166.0 embeds rather than captured from a live session. No network and no real `actual`
-install required.
+the envelopes captured from Codex CLI 0.167.0, and the `PermissionRequest` envelope
+(`fixtures/codex-permissionrequest-bash.json`) captured from Codex CLI 0.174.0. No network
+and no real `actual` install required.
 
 ## Runner Decision Tree
 
