@@ -4,8 +4,11 @@
 #
 # Every script runs here as the user-level entries the CLI writes from hooks/codex-user-hooks.json run it: ACTUAL_HOOK_HOST=codex,
 # no CLAUDE_PROJECT_DIR, from the session's working directory. The envelopes are
-# the ones Phase 0 captured from Codex CLI 0.167.0 (fixtures/codex-*.json); the
-# briefing tests point their command at the fake CLI's governed directory.
+# the ones Phase 0 captured from Codex CLI 0.167.0 (fixtures/codex-*.json), except
+# fixtures/codex-permissionrequest-bash.json, which no live session has produced
+# yet: it is built from the permission-request.command.input schema Codex CLI
+# 0.166.0 embeds, and should be replaced by a real capture. The briefing tests
+# point their command at the fake CLI's governed directory.
 #
 # Codex parses hook output strictly: a key it does not know fails the hook run.
 # So besides what each reply says, every test below pins its exact key set.
