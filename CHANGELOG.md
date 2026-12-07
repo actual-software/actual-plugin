@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [3.7.0] - 2026-12-05
 
 ### Added
-- In Codex, your agent's answer to the ADR question (`actual rules report-use`) no longer asks you to approve a command on every turn that changes files. The plugin approves exactly that command, with only its own flags, for this session and this repository, as it already does in Claude Code: both running it outside the sandbox and its network access, which Codex may ask about separately. Any other command still asks. Codex adds one hook entry for it, a `PermissionRequest` hook on `Bash`, so your next Codex thread asks you to review the plugin's hooks once: choose **Trust all and continue**. See [Hooks](https://docs.actual.ai/plugin/hooks) and [Codex](https://docs.actual.ai/guides/codex)
+- In Codex, your agent's answer to the ADR question (`actual rules report-use`) no longer asks you to approve a command on every turn that changes files. The plugin approves exactly that command, with only its own flags, for this session and this repository, as it already does in Claude Code, when your agent asks to run it outside the sandbox. Any other command still asks, and so does a network-access request Codex attributes to it. Codex adds one hook entry for it, a `PermissionRequest` hook on `Bash`, so your next Codex thread asks you to review the plugin's hooks once: choose **Trust all and continue**. See [Hooks](https://docs.actual.ai/plugin/hooks) and [Codex](https://docs.actual.ai/guides/codex)
 
 ## [3.6.2] - 2026-12-07
 

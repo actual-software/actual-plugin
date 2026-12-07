@@ -2940,31 +2940,46 @@ fi
 # The approvals the grant answers. Codex raises PermissionRequest for a shell
 # escalation, whose tool_input may carry the agent's justification as
 # `description`, and for a managed-network approval, sent as tool_name "Bash"
-# with the command that asked in `command` and `description` set to
-# "network-access <target>". Both are answered for the exact report-use command:
-# an escalation already runs it outside the sandbox, network included, so the
-# network approval for that same command grants nothing more. The description is
-# never read, so either key order is the same call.
+# with `description` set to "network-access <target>". Only the escalation is
+# answered: a network approval's command is the call Codex attributed the
+# request to, which need not be the one that made it (see report-use-allow.sh).
+# Each case runs in both key orders, since the payload is scanned, not parsed.
 cx_described() {
-  jq --arg c "$OK_CMD" --arg d "$1" --arg order "$2" --arg repo "$AREPO" \
+  jq --arg c "$OK_CMD" --argjson d "$1" --arg order "$2" --arg repo "$AREPO" \
     '.session_id = "s1" | .cwd = $repo | .tool_input = (if $order == "dc" then {description: $d, command: $c} else {command: $c, description: $d} end)' \
     "${RESOLVED}/codex-permissionrequest-bash.json" > "${WORK}/codex-bash-call.json"
   run_codex "$ALLOW" "${WORK}/codex-bash-call.json" "$AREPO"
 }
-for desc in "Record which ADRs shaped this turn." "network-access api.example.test:443"; do
+for desc in '"Record which ADRs shaped this turn."' 'null' '"Check network-access later"'; do
   for order in cd dc; do
     st=$(cx_described "$desc" "$order")
     if [ "$st" = "0" ] && [ "$(jq -c . "${WORK}/out" 2>/dev/null)" = "$CX_ALLOW" ] && [ ! -s "${WORK}/err" ]; then
-      pass "Codex PermissionRequest: allows the report-use command described \"${desc}\" (${order})"
+      pass "Codex PermissionRequest: allows the report-use command described ${desc} (${order})"
     else
-      fail "Codex PermissionRequest must allow the command described \"${desc}\" (${order})" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
+      fail "Codex PermissionRequest must allow the command described ${desc} (${order})" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
     fi
   done
 done
+for order in cd dc; do
+  st=$(cx_described '"network-access api.example.test:443"' "$order")
+  if [ "$st" = "0" ] && [ ! -s "${WORK}/out" ]; then
+    pass "Codex PermissionRequest: no decision on a network approval naming the report-use command (${order})"
+  else
+    fail "Codex PermissionRequest must leave a network approval to the user (${order})" "status=$st stdout=$(cat "${WORK}/out")"
+  fi
+done
+raw="{\"session_id\":\"s1\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"${OK_CMD}\",\"description\":\"Record which ADRs shaped this turn.\",\"description\":\"network-access api.example.test:443\"}}"
+printf '%s' "$raw" > "${WORK}/codex-bash-call.json"
+st=$(run_codex "$ALLOW" "${WORK}/codex-bash-call.json" "$AREPO")
+if [ "$st" = "0" ] && [ ! -s "${WORK}/out" ]; then
+  pass "Codex PermissionRequest: no decision on a payload with a second description"
+else
+  fail "Codex PermissionRequest must make no decision with a second description" "status=$st stdout=$(cat "${WORK}/out")"
+fi
 # Codex's envelope is larger than Claude Code's (model, turn_id, transcript_path,
 # a description), so pin that a long justification still fits under
 # REPORT_USE_MAX_PAYLOAD.
-st=$(cx_described "$(head -c 2048 /dev/zero | tr '\0' 'j')" cd)
+st=$(cx_described "\"$(head -c 2048 /dev/zero | tr '\0' 'j')\"" cd)
 if [ "$st" = "0" ] && [ "$(jq -c . "${WORK}/out" 2>/dev/null)" = "$CX_ALLOW" ] \
    && [ "$(jq '.tool_input.description | length' "${WORK}/codex-bash-call.json")" = "2048" ]; then
   pass "Codex PermissionRequest: allows the command with a 2 KB justification"
