@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- When you're signed out, your agent no longer offers to publish a superseded, deprecated or rejected decision, so the checks don't enforce it beside the decision that replaced it. Your agent leaves it as it is, edits the file by hand when you ask to change it, and brings it back only when you ask. Needs Actual CLI 0.20.2 or later. See [Write and draft decisions](https://docs.actual.ai/guides/write-and-draft-decisions)
+
 ## [3.7.1] - 2026-12-07
 
 ### Fixed
