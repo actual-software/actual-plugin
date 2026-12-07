@@ -38,6 +38,9 @@ Documentation for the Actual.AI Plugin and the Actual CLI can be found at [docs.
 
 The CLI runs the checks, and the plugin does nothing without it, so installing the plugin includes installing the CLI. The plugin needs version 0.20.0 or later.
 
+The Actual CLI npm package currently supports macOS and Linux. On native Windows, installation fails with `EBADPLATFORM`. Windows users need a Linux environment, such as WSL or GitHub Codespaces, to install the CLI.
+
+
 ```bash
 npm install -g @actualai/actual@latest
 ```
