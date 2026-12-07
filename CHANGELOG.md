@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.6.1] - 2026-12-06
+## [3.6.1] - 2026-12-07
 
 ### Fixed
 - When your repository's path has a space, an accented letter or another character beyond letters, digits and `._/:=@+,-`, such as `~/My Projects/app`, the agent's answer to the end-of-turn ADR question no longer waits for your permission (or is denied and lost in `claude -p`). It's approved only for this session's repository and a rules folder inside it. A path with a `'`, `"` or `\` in it still asks you. See [Hooks](https://docs.actual.ai/plugin/hooks)
