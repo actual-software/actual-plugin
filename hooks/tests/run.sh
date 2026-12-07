@@ -2965,10 +2965,10 @@ done
 # REPORT_USE_MAX_PAYLOAD.
 st=$(cx_described "$(head -c 2048 /dev/zero | tr '\0' 'j')" cd)
 if [ "$st" = "0" ] && [ "$(jq -c . "${WORK}/out" 2>/dev/null)" = "$CX_ALLOW" ] \
-   && [ "$(wc -c < "${WORK}/codex-bash-call.json")" -gt 2600 ]; then
+   && [ "$(jq '.tool_input.description | length' "${WORK}/codex-bash-call.json")" = "2048" ]; then
   pass "Codex PermissionRequest: allows the command with a 2 KB justification"
 else
-  fail "Codex PermissionRequest must allow a 2 KB justification" "status=$st size=$(wc -c < "${WORK}/codex-bash-call.json") stdout=$(cat "${WORK}/out")"
+  fail "Codex PermissionRequest must allow a 2 KB justification" "status=$st description=$(jq '.tool_input.description | length' "${WORK}/codex-bash-call.json") stdout=$(cat "${WORK}/out")"
 fi
 # A network approval for any other command is not the grant's.
 jq --arg repo "$AREPO" '.session_id = "s1" | .cwd = $repo | .tool_input = {command: "curl https://api.example.test", description: "network-access api.example.test:443"}' \
