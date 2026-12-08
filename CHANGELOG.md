@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.5] - 2026-12-08
+
 ### Fixed
 - Rule files whose names start with a dot, such as `.architecture.md`, or end in capitals, such as `architecture.MD`, now count, as they do for the actual CLI. In a repository whose rule files were all named that way, the plugin used to check and brief nothing; now it checks your agent's plans and changes there, and asks you to install the CLI when it's missing. In Claude Code, a file named just `.md` no longer counts. Thanks @Habieeb (#134). See [When the plugin blocks](https://docs.actual.ai/plugin/hooks#when-the-plugin-blocks)
 
