@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.3] - 2026-12-08
+
 ### Fixed
 - Hidden Markdown rule files and files with uppercase or mixed-case Markdown extensions under `.actual/rules/` now count as rule files, matching the actual CLI. Previously, repositories containing only these files could be treated as ungoverned by the plugin. Filenames consisting only of the extension no longer count in the Claude Code integration. Preserves the regular-file and symlink protections from #114. Fixes #134. See [When the plugin blocks](https://docs.actual.ai/plugin/hooks#when-the-plugin-blocks)
 
