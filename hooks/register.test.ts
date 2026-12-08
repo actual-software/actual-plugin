@@ -1842,6 +1842,40 @@ test('only *.md regular files count as rule files', async (fire: any, on: any) =
   expect(runs.length).toBe(0);
 });
 
+
+for (const name of [
+  '.architecture.md',
+  'architecture.MD',
+  'architecture.Md',
+  'architecture.mD',
+]) {
+  test(`recognizes rule file ${name}`, async (fire: any, on: any) => {
+    const runs = harness(on, { rules: [name] });
+
+    await fire.tool.call({
+      tool: 'Bash',
+      command: 'cat src/a.ts',
+      tool_use_id: 'u_rule_discovery',
+    });
+
+    expect(runs.length).toBeGreaterThan(0);
+  });
+}
+
+test('extension-only filenames do not count as rules', async (fire: any, on: any) => {
+  const runs = harness(on, {
+    rules: ['.md', '.MD', '.Md', '.mD'],
+  });
+
+  await fire.tool.call({
+    tool: 'Bash',
+    command: 'cat src/a.ts',
+    tool_use_id: 'u_extension_only',
+  });
+
+  expect(runs.length).toBe(0);
+});
+
 test('a missing rules directory is the same as an empty one', async (fire: any, on: any) => {
   const runs = harness(on, { rules: null });
 
