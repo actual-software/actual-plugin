@@ -264,6 +264,9 @@ run from a terminal, as a review does, judges the rule files as they are.
 - **Time box.** `--timeout-ms` is 500 on a tool call's hook (`rules-brief.sh`,
   `report-use-allow.sh`, `gate-answer.sh`) and 1000 elsewhere, and a watchdog stops
   the call at one or two seconds, since the flag bounds only the read from Actual AI.
+  It stops the call's whole process group, so the real binary npm's launcher runs as
+  a child can't go on writing rule files after the hook has moved on; what the CLI
+  starts in a group of its own, such as its background refresh, keeps running.
 - **News.** The CLI's `message` (rule files written, rewritten or removed, files it
   can't use and why, the `create --all` list signed in, the adr-bootstrap
   recommendation) is said once per change. `preflight.sh` and `turn-start.sh` hand it

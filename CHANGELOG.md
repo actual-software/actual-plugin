@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When the actual CLI takes too long, the plugin now stops all of the work that call started, not only the process it ran. With an npm install, `actual` is a launcher that runs the real CLI as a child, and a rule file refresh stopped at its time limit kept running in that child and could rewrite `.actual/rules/` after the hook had moved on. Now the rule files stay as they are until the next refresh, as the docs say. Work the CLI deliberately leaves running, such as its background refresh, still finishes. See [Hooks](https://docs.actual.ai/plugin/hooks#the-rule-file-refresh)
+
 ## [3.7.2] - 2026-12-07
 
 ### Changed

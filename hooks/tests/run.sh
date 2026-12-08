@@ -3687,6 +3687,64 @@ for broken in crash garbage hang; do
 done
 rm -rf "${WORK}/cache"
 
+# The watchdog stops the whole call, not only the process it started (#130).
+# This `actual` is a launcher like npm's: the work runs in a child that would
+# finish after the limit, beside work started in a process group of its own,
+# as the CLI starts what it means to outlive the call. A killed call must leave
+# the first stopped and the second running.
+WD_BIN="${WORK}/watchdog-bin"
+mkdir -p "$WD_BIN"
+cat > "${WD_BIN}/actual" <<'EOF'
+#!/usr/bin/env bash
+( sleep 2; echo late > "$WD_CHILD" ) &
+set -m
+( sleep 2; echo kept > "$WD_DETACHED" ) &
+set +m
+wait
+EOF
+chmod +x "${WD_BIN}/actual"
+rm -f "${WORK}/wd-child" "${WORK}/wd-detached"
+st=$( export PATH="${WD_BIN}:${PATH}" WD_CHILD="${WORK}/wd-child" WD_DETACHED="${WORK}/wd-detached"
+      . "${HOOKS_DIR}/lib/bootstrap.sh"
+      run_actual_within 1 /dev/null --version >/dev/null 2>&1
+      printf '%s' "$?" )
+sleep 3
+if [ "$st" = 124 ] && [ ! -e "${WORK}/wd-child" ] && [ -e "${WORK}/wd-detached" ]; then
+  pass "a call killed at its limit stops the work it started (124), and leaves what it detached on purpose"
+else
+  fail "the watchdog left the call's child running, or killed detached work" \
+    "status=$st child=$([ -e "${WORK}/wd-child" ] && echo ran-after-timeout) detached=$([ -e "${WORK}/wd-detached" ] || echo killed)"
+fi
+# Job control is only for the call: the caller's monitor mode is as it was.
+mode=$( PATH="${WD_BIN}:${PATH}" WD_CHILD=/dev/null WD_DETACHED=/dev/null
+        . "${HOOKS_DIR}/lib/bootstrap.sh"
+        run_actual_within 1 /dev/null --version >/dev/null 2>&1
+        if [[ $- == *m* ]]; then printf on; else printf off; fi )
+if [ "$mode" = off ]; then
+  pass "run_actual_within turns job control off again after starting the call"
+else
+  fail "run_actual_within left job control on" "mode=$mode"
+fi
+# An agent may stop a hook that overran by killing the hook's process group.
+# The call's group is not the hook's, so its watchdog must live outside the
+# hook's group too and still stop the call at its limit.
+rm -f "${WORK}/wd-child"
+set -m
+PATH="${WD_BIN}:${PATH}" WD_CHILD="${WORK}/wd-child" WD_DETACHED=/dev/null \
+  bash -c '. "$1/lib/bootstrap.sh"; run_actual_within 1 /dev/null --version' _ "$HOOKS_DIR" \
+  </dev/null >/dev/null 2>&1 &
+hook_pid=$!
+set +m
+sleep 0.3
+kill -KILL -- "-${hook_pid}" 2>/dev/null
+wait "$hook_pid" 2>/dev/null
+sleep 3
+if [ ! -e "${WORK}/wd-child" ]; then
+  pass "a call still stops at its limit when the agent kills the hook's process group"
+else
+  fail "killing the hook's process group left the call running past its limit"
+fi
+
 # docs/adr/ with decision files and no rule files: a session start says so, at
 # a pause, since nothing there is checked or blocked.
 INTERRUPT='worth interrupting|do not continue this task|regardless of what else is in progress'
