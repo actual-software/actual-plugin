@@ -380,7 +380,7 @@ RULE_DISCOVERY_REPO="${WORK}/rule-discovery"
 mkdir -p "${RULE_DISCOVERY_REPO}/.actual/rules"
 git init -q "$RULE_DISCOVERY_REPO"
 
-for rule_name in .architecture.md architecture.MD architecture.Md architecture.mD; do
+for rule_name in .architecture.md ..md architecture.MD architecture.Md architecture.mD; do
   rule_path="${RULE_DISCOVERY_REPO}/.actual/rules/${rule_name}"
 
   printf '# Architecture\n\n### Rules\n\n- **R-A-001** MUST: use approved interfaces.\n' > "$rule_path"
@@ -402,8 +402,9 @@ for rule_name in .architecture.md architecture.MD architecture.Md architecture.m
   rm -f "$rule_path"
 done
 
-# Extension-only filenames have no Markdown extension in the CLI.
-for rule_name in .md .MD .Md .mD; do
+# Extension-only filenames have no Markdown extension in the CLI, nor does a
+# name with a trailing dot or no dot at all.
+for rule_name in .md .MD .Md .mD a.md. md; do
   rule_path="${RULE_DISCOVERY_REPO}/.actual/rules/${rule_name}"
   touch "$rule_path"
 
@@ -413,9 +414,9 @@ for rule_name in .md .MD .Md .mD; do
   )
 
   if [ "$count" = 0 ]; then
-    pass "rule discovery ignores extension-only filename ${rule_name}"
+    pass "rule discovery ignores non-Markdown filename ${rule_name}"
   else
-    fail "rule discovery ignores extension-only filename ${rule_name}" "count=[$count]"
+    fail "rule discovery ignores non-Markdown filename ${rule_name}" "count=[$count]"
   fi
 
   rm -f "$rule_path"
