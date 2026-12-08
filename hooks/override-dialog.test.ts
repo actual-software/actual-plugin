@@ -6,7 +6,7 @@
 // answers (the AskUserQuestion call $.ui.ask makes), and the CLI.
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { denialQuestion, readAnswer, overrideOutcome, readReason, overridePrompt, cliPrompt, REASON_QUESTION } from './override-dialog.js'
+import { denialQuestion, readAnswer, overrideOutcome, readReason, overridePrompt, cliPrompt, reasonQuestion } from './override-dialog.js'
 
 const ROOT = '/repo'
 const RULES = '/repo/.actual/rules'
@@ -284,7 +284,7 @@ test('after Override, the dialog asks why with four codes and names typing "acce
   expect(w.asked[1].header).toBe('Why keep it')
   // No answer from `actual whoami`: the hedged wording.
   expect(w.asked[1].question).toBe(
-    'Why keep it? To keep it without a reason, choose "Type something." and type accepted. What you type there is saved in a log on this machine, and if you\'re signed in, your organization\'s admins can see it, so don\'t type a secret.',
+    'Why keep it? To keep it without a reason, choose "Type something." and type accepted. What you type there is saved in a log on this machine, and if you\'re signed in to Actual AI, your organization\'s admins can see it, so don\'t type a secret.',
   )
   expect(labels(w.asked[1])).toEqual([
     'The check misread my change',
@@ -297,7 +297,7 @@ test('after Override, the dialog asks why with four codes and names typing "acce
 for (const [state, exitCode, privacy] of [
   ['signed out', 2, "What you type there stays in a log on this machine, so don't type a secret."],
   ['signed in', 0, "What you type there is saved in a log on this machine, and your organization's admins can see it, so don't type a secret."],
-  ['unknown', 1, "What you type there is saved in a log on this machine, and if you're signed in, your organization's admins can see it, so don't type a secret."],
+  ['unknown', 1, "What you type there is saved in a log on this machine, and if you're signed in to Actual AI, your organization's admins can see it, so don't type a secret."],
 ] as const) {
   test(`why, ${state} (actual whoami exits ${exitCode}): says where the reason goes`, async ($, on) => {
     const w = world(on, {
@@ -723,9 +723,10 @@ test('cliPrompt: the typed words after the bare command', () => {
 })
 
 test('readReason and overridePrompt: a code for a choice, typed text unchanged, nothing for blank', () => {
-  expect(REASON_QUESTION.options.map(readReason)).toEqual(['misread', 'not-here', 'adr-wrong', 'adr-outdated'])
-  expect(REASON_QUESTION.header.length).toBeLessThanOrEqual(12)
-  expect(REASON_QUESTION.question.startsWith('Why keep it?')).toBe(true)
+  const why = reasonQuestion(null)
+  expect(why.options.map(readReason)).toEqual(['misread', 'not-here', 'adr-wrong', 'adr-outdated'])
+  expect(why.header.length).toBeLessThanOrEqual(12)
+  expect(why.question.startsWith('Why keep it?')).toBe(true)
   expect(readReason('accepted')).toBe('accepted')
   expect(readReason('  in a hurry ')).toBe('  in a hurry ')
   expect(readReason('   ')).toBe('')
