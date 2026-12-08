@@ -2114,7 +2114,7 @@ fi
 # subcommand, `session summary` for the count above the prompt, and
 # `check-override --claude-hook` to record an override the user chose in the
 # dialog or typed, and to list the denying gate's blocking rules for that
-# dialog; and `whoami`, which reads only local credentials, to word that
+# dialog; and `whoami`, which reads the sign-in, to word that
 # dialog's "why" question) and the one read-only `git` query it needs --
 # `rev-parse` for the repository root. The check-override and whoami argvs are
 # built in override-dialog.js (overrideCall, blockingCall, whoamiCall), so that

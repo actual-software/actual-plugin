@@ -112,14 +112,14 @@ const REASON_LEAD = 'Why keep it? To keep it without a reason, choose "Type some
 const REASON_PRIVACY = {
   out: "What you type there stays in a log on this machine, so don't type a secret.",
   in: "What you type there is saved in a log on this machine, and your organization's admins can see it, so don't type a secret.",
-  unknown: "What you type there is saved in a log on this machine, and if you're signed in, your organization's admins can see it, so don't type a secret.",
+  unknown: "What you type there is saved in a log on this machine, and if you're signed in to Actual AI, your organization's admins can see it, so don't type a secret.",
 };
 
 /**
  * The "why" question after "Keep", worded for `signedIn`: true, false, or null
  * when it isn't known.
  */
-export function reasonQuestion(signedIn = null) {
+export function reasonQuestion(signedIn) {
   const privacy = signedIn === true ? REASON_PRIVACY.in : signedIn === false ? REASON_PRIVACY.out : REASON_PRIVACY.unknown;
   return {
     question: `${REASON_LEAD} ${privacy}`,
@@ -128,11 +128,10 @@ export function reasonQuestion(signedIn = null) {
   };
 }
 
-export const REASON_QUESTION = reasonQuestion(null);
-
 /**
- * The `actual whoami` call for `ctx`. It reads only the local credentials, with
- * no network call, and exits 0 signed in and 2 signed out.
+ * The `actual whoami` call for `ctx`. It reads the local sign-in (with
+ * ACTUAL_TOKEN set it may ask Actual's API, within 3 seconds), and exits 0
+ * signed in and 2 signed out.
  */
 export function whoamiCall(ctx) {
   return {
