@@ -372,6 +372,86 @@ while read -r host event script fixture; do
   fi
 done <<<"$GATE_HOOKS"
 
+
+# Rule discovery must agree with the CLI: hidden Markdown
+# files and case-insensitive extensions are valid rule files.
+# Preserve the regular-file protections introduced in #114.
+RULE_DISCOVERY_REPO="${WORK}/rule-discovery"
+mkdir -p "${RULE_DISCOVERY_REPO}/.actual/rules"
+git init -q "$RULE_DISCOVERY_REPO"
+
+for rule_name in .architecture.md architecture.MD architecture.Md architecture.mD; do
+  rule_path="${RULE_DISCOVERY_REPO}/.actual/rules/${rule_name}"
+
+  printf '# Architecture\n\n### Rules\n\n- **R-A-001** MUST: use approved interfaces.\n' > "$rule_path"
+
+  while read -r host event script fixture; do
+    NO_CLI=1 gate_run "$host" "$script" "$fixture" "$REPO_WITH_RULES" >/dev/null
+    expected=$(gate_shape)
+
+    NO_CLI=1 gate_run "$host" "$script" "$fixture" "$RULE_DISCOVERY_REPO" >/dev/null
+    actual=$(gate_shape)
+
+    if [ "$actual" = "$expected" ]; then
+      pass "rule discovery ${rule_name}: ${host} ${event} (${script})"
+    else
+      fail "rule discovery ${rule_name}: ${host} ${event} (${script})" "expected=[$expected] actual=[$actual]"
+    fi
+  done <<<"$GATE_HOOKS"
+
+  rm -f "$rule_path"
+done
+
+# Extension-only filenames have no Markdown extension in the CLI.
+for rule_name in .md .MD .Md .mD; do
+  rule_path="${RULE_DISCOVERY_REPO}/.actual/rules/${rule_name}"
+  touch "$rule_path"
+
+  count=$(
+    source "${HOOKS_DIR}/lib/bootstrap.sh"
+    rules_count "${RULE_DISCOVERY_REPO}/.actual/rules"
+  )
+
+  if [ "$count" = 0 ]; then
+    pass "rule discovery ignores extension-only filename ${rule_name}"
+  else
+    fail "rule discovery ignores extension-only filename ${rule_name}" "count=[$count]"
+  fi
+
+  rm -f "$rule_path"
+done
+
+# Rule discovery must not depend on inherited globbing options.
+dir="${RULE_DISCOVERY_REPO}/.actual/rules"
+touch "$dir/.architecture.md" "$dir/security.MD"
+
+count=$(
+  source "${HOOKS_DIR}/lib/bootstrap.sh"
+  set -f
+  rules_count "$dir"
+)
+
+if [ "$count" = 2 ]; then
+  pass "rule discovery works with globbing disabled"
+else
+  fail "rule discovery works with globbing disabled" "count=[$count]"
+fi
+
+rm -f "$dir/.architecture.md" "$dir/security.MD"
+
+count=$(
+  source "${HOOKS_DIR}/lib/bootstrap.sh"
+  shopt -s failglob
+  rules_count "$dir" 2>&1
+)
+status=$?
+
+if [ "$status" = 0 ] && [ "$count" = 0 ]; then
+  pass "rule discovery handles empty directories with failglob"
+else
+  fail "rule discovery handles empty directories with failglob" "count=[$count] status=[$status]"
+fi
+
 # No rules and no CLI: Claude Code's first prompt of a session tells the agent
 # the CLI is missing and how to install it, once; a second prompt of the same
 # session, a new session's prompt and a prompt with the CLI back behave as

@@ -888,7 +888,7 @@ async function governedRulesDir($, sessionId, cwd) {
   } catch {
     return null;
   }
-  const files = (entries ?? []).filter((entry) => entry.kind === 'file' && entry.name.endsWith('.md'));
+  const files = (entries ?? []).filter((entry) => entry.kind === 'file' && entry.name.length > 3 && entry.name.slice(-3).toLowerCase() === '.md');
   const names = files.map((entry) => entry.name);
   ruleFileListing.set(rulesDir, {
     names,
