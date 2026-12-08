@@ -154,7 +154,9 @@ rules_dir() {
   printf '%s/.actual/rules' "${1:-$(resolve_repo_root)}"
 }
 
-# Count the *.md rule files in a directory. Top level only -- the observed
+# Count the Markdown rule files in a directory: names ending in .md in any
+# case, hidden ones included, but not a name that is only `.md`, as the CLI's
+# is_markdown reads them (Path::extension). Top level only -- the observed
 # `.actual/rules/` layout is flat. Prints 0 for a missing or empty directory.
 # Only regular files that are not symlinks count: the CLI skips symlinks
 # (collect_rule_files in actual-cli's src/rules/discover.rs) and cannot read a

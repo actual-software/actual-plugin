@@ -865,9 +865,10 @@ async function resolveRulesDir($, sessionId, cwd) {
 }
 
 // The rules directory, but only when it holds a rule file -- rules_present in
-// bootstrap.sh, counting the same way: top-level `*.md` regular files that
-// are not symlinks (the CLI skips symlinks and cannot read a directory or
-// FIFO as a rule). A listing's `kind` does not
+// bootstrap.sh, counting the same way: top-level regular files that are not
+// symlinks (the CLI skips symlinks and cannot read a directory or FIFO as a
+// rule), whose name ends in .md in any case and is more than `.md` (the CLI's
+// is_markdown). A listing's `kind` does not
 // follow links (probed on 2.1.336: a directory is 'dir', a FIFO or any symlink
 // 'other'), so 'file' is exactly that, and a directory named *.md no longer
 // makes a repository governed (#114). Null means

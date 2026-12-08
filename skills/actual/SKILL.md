@@ -420,7 +420,7 @@ guarantee nothing gets past it.
 
 ### When the hooks do nothing
 
-Past the ADR refresh step, all hooks are silent no-ops (no output, exit 0) unless the resolved rules directory has at least one `*.md` regular file that isn't a symlink, the files the CLI can read, apart from `plan-approval.sh` once the user turns on unattended mode and `preflight.sh` where `docs/adr/` holds decision files. By default that directory is `.actual/rules/`; `ACTUAL_RULES_DIR` can select another. The refresh is one CLI call per hook in any repository, and in one that no decision governs, its only output is one message, said once: that no decision governs yet, and that the adr-bootstrap skill can draft a first set.
+Past the ADR refresh step, all hooks are silent no-ops (no output, exit 0) unless the resolved rules directory has at least one Markdown rule file the CLI can read: a regular file, not a symlink, whose name ends in `.md` in any case, such as `R-001.md`, `.architecture.md` or `ADR.MD`, but isn't just `.md` in any case, apart from `plan-approval.sh` once the user turns on unattended mode and `preflight.sh` where `docs/adr/` holds decision files. By default that directory is `.actual/rules/`; `ACTUAL_RULES_DIR` can select another. The refresh is one CLI call per hook in any repository, and in one that no decision governs, its only output is one message, said once: that no decision governs yet, and that the adr-bootstrap skill can draft a first set.
 
 The gates also never hard-fail. If the CLI crashes, times out or fails, the hook
 reports the problem and **makes no blocking decision**, leaving the turn to proceed
@@ -461,7 +461,7 @@ hooks"), and outside it Codex asks as usual.
 
 A file in `.actual/rules/` may open with a YAML header (`---` on its first line)
 carrying `adr_id`, `root`, `paths` and the like. The plugin never parses it. It counts
-`*.md` files exactly as before, and the CLI reads the header to decide which decisions
+rule files exactly as before (see "When the hooks do nothing"), and the CLI reads the header to decide which decisions
 govern a file. Files without a header are still the original format, and a repository
 can hold both.
 
