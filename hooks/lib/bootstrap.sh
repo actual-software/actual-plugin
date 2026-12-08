@@ -324,20 +324,33 @@ run_actual() {
 
 # run_actual with the caller's limit ($1, whole seconds) and with stderr going
 # to the file $2 rather than nowhere.
+#
+# The call runs in a process group of its own, which job control (set -m) is
+# bash's one way to start, so the watchdog stops everything the call started
+# and left in that group: the real binary npm's launcher runs as its child,
+# and any subprocess of the CLI's, not the launcher alone. Otherwise a killed
+# call, reported as 124, could keep running and write .actual/rules/ after the
+# hook moved on. What the CLI means to outlive the call (its uploader, task
+# rank, update and background refresh) it starts in a group of its own, out of
+# the watchdog's reach. Should the group not exist, the call alone is killed.
 run_actual_within() {
-  local limit="$1" errfile="$2" out pid watchdog status
+  local limit="$1" errfile="$2" out pid watchdog status monitor=""
   shift 2
   out=$(mktemp "${TMPDIR:-/tmp}/actual-cli.XXXXXX") || return 124
+  case $- in *m*) monitor=on ;; esac
+  set -m
   actual "$@" </dev/null >"$out" 2>"$errfile" &
   pid=$!
-  # The watchdog kills its own sleep when it is stopped, so a call that answers
-  # in time leaves no process behind.
+  # The watchdog, in a group of its own too, still stops the call should the
+  # agent kill the hook's group, and it kills its own sleep when it is stopped,
+  # so a call that answers in time leaves no process behind.
   ( sleeper=""
     trap '[ -n "$sleeper" ] && kill "$sleeper"; exit 0' TERM
     sleep "$limit" &
     sleeper=$!
-    wait "$sleeper" && kill -KILL "$pid" ) </dev/null >/dev/null 2>&1 &
+    wait "$sleeper" && { kill -KILL -- "-$pid" || kill -KILL "$pid"; } ) </dev/null >/dev/null 2>&1 &
   watchdog=$!
+  [ -n "$monitor" ] || set +m
   wait "$pid"
   status=$?
   kill "$watchdog" 2>/dev/null && wait "$watchdog" 2>/dev/null
