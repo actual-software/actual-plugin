@@ -160,18 +160,26 @@ rules_dir() {
 # (collect_rule_files in actual-cli's src/rules/discover.rs) and cannot read a
 # directory or FIFO as a rule, so none of them may make a repository governed
 # and block the hooks (#114).
-rules_count() {
+rules_count() (
   local dir="$1"
   [ -d "$dir" ] || { printf '0'; return 0; }
 
+  # Match the CLI's case-insensitive Markdown extension
+  # and include hidden files without changing caller options.
+  unset GLOBIGNORE
+  set +f
+  shopt -u failglob
+  shopt -s dotglob nullglob
   local f count=0
-  for f in "$dir"/*.md; do
-    # -f also guards the literal glob pattern when nothing matches (no nullglob
-    # in bash 3.2).
+  for f in "$dir"/*.[mM][dD]; do
+    # A filename consisting only of .md has no extension.
+    case "${f##*/}" in
+      .[mM][dD]) continue ;;
+    esac
     [ -f "$f" ] && [ ! -L "$f" ] && count=$((count + 1))
   done
   printf '%s' "$count"
-}
+)
 
 # True when this repo has committed rules to govern against. When false every hook
 # must be a completely silent no-op, so installing the plugin never affects
