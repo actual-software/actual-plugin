@@ -67,6 +67,9 @@ function world(
     summaries?: Record<string, unknown>[]
     rules?: string[]
     env?: Record<string, string>
+    // The exit code of `actual whoami`: 0 signed in, 2 signed out; none answers
+    // as an unknown command does.
+    whoami?: number
   } = {},
 ) {
   mock.env(on, options.env ?? {})
@@ -74,6 +77,7 @@ function world(
   const submitted: any[] = []
   const overrides: { argv: readonly string[]; prompt: string; stdin: any; env: any }[] = []
   const listed: { argv: readonly string[]; stdin: any; env: any }[] = []
+  const whoamis: { argv: readonly string[]; env: any }[] = []
   const logs: string[] = []
   const answers = [...(options.answers ?? [])]
   on('ui.log', (_$: any, e: any) => {
@@ -93,6 +97,10 @@ function world(
   })
   on('process.run', ($, e) => {
     if (e.argv[0] === 'git') return { value: { exitCode: 0, stdout: `${ROOT}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv[1] === 'whoami' && options.whoami !== undefined) {
+      whoamis.push({ argv: e.argv, env: e.init?.env })
+      return { value: { exitCode: options.whoami, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (e.argv[1] === 'session' && e.argv[2] === 'summary') {
       const next = options.summaries?.shift()
       const out = next ? { exitCode: 0, stdout: JSON.stringify(next) } : { exitCode: 1, stdout: '' }
@@ -144,7 +152,7 @@ function world(
     submitted.push(e)
     return { text: e.text }
   })
-  return { asked, overrides, listed, submitted, logs }
+  return { asked, overrides, listed, submitted, logs, whoamis }
 }
 
 const exitPlan = ($: any) => $.tool.call({ tool: 'ExitPlanMode', plan: 'p', tool_use_id: 'x1' })
@@ -274,8 +282,9 @@ test('after Override, the dialog asks why with four codes and names typing "acce
   await exitPlan($)
   expect(w.asked.length).toBe(2)
   expect(w.asked[1].header).toBe('Why keep it')
+  // No answer from `actual whoami`: the hedged wording.
   expect(w.asked[1].question).toBe(
-    'Why keep it? To keep it without a reason, choose "Type something." and type accepted. Your organization\'s admins can see what you type there, so don\'t type a secret.',
+    'Why keep it? To keep it without a reason, choose "Type something." and type accepted. What you type there is saved in a log on this machine, and if you\'re signed in, your organization\'s admins can see it, so don\'t type a secret.',
   )
   expect(labels(w.asked[1])).toEqual([
     'The check misread my change',
@@ -283,6 +292,41 @@ test('after Override, the dialog asks why with four codes and names typing "acce
     'This ADR is wrong',
     'This ADR is out of date',
   ])
+})
+
+for (const [state, exitCode, privacy] of [
+  ['signed out', 2, "What you type there stays in a log on this machine, so don't type a secret."],
+  ['signed in', 0, "What you type there is saved in a log on this machine, and your organization's admins can see it, so don't type a secret."],
+  ['unknown', 1, "What you type there is saved in a log on this machine, and if you're signed in, your organization's admins can see it, so don't type a secret."],
+] as const) {
+  test(`why, ${state} (actual whoami exits ${exitCode}): says where the reason goes`, async ($, on) => {
+    const w = world(on, {
+      planDeny: () => denyText(['R-AUTH-001']),
+      blocking: keys('R-AUTH-001'),
+      answers: ['Keep my plan: record an exception for this session', 'accepted'],
+      whoami: exitCode,
+    })
+    const r: any = await exitPlan($)
+    expect(w.asked[1].question).toBe(`Why keep it? To keep it without a reason, choose "Type something." and type accepted. ${privacy}`)
+    // whoami runs once, with the same environment as the CLI's other calls.
+    expect(w.whoamis.map(c => c.argv)).toEqual([['actual', 'whoami']])
+    expect(w.whoamis[0].env).toEqual(w.overrides[0].env)
+    // Its answer changes only the wording: the override is recorded as before.
+    expect(w.overrides.map(o => o.prompt)).toEqual(['/override all accepted'])
+    expect(r.text).toBe('approved')
+  })
+}
+
+test('why is not asked, and whoami not run, when the user chooses to fix it', async ($, on) => {
+  const w = world(on, {
+    planDeny: () => denyText(['R-AUTH-001']),
+    blocking: keys('R-AUTH-001'),
+    answers: ['Fix it: Claude revises the plan to follow your ADRs (Recommended)'],
+    whoami: 2,
+  })
+  await exitPlan($)
+  expect(w.asked.length).toBe(1)
+  expect(w.whoamis).toEqual([])
 })
 
 for (const [label, code] of [

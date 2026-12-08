@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When you keep a change the checks blocked, the "Why keep it?" question now says where your reason goes. Signed out, it says the reason stays in a log on your machine; signed in, that your organization's admins can see it too. Before, it always said admins could see it, even when the reason never left your machine. Reported by @saikumar040060 (#124). See [Hooks](https://docs.actual.ai/plugin/hooks)
+
 ## [3.7.2] - 2026-12-07
 
 ### Changed

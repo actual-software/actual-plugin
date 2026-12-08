@@ -2114,9 +2114,11 @@ fi
 # subcommand, `session summary` for the count above the prompt, and
 # `check-override --claude-hook` to record an override the user chose in the
 # dialog or typed, and to list the denying gate's blocking rules for that
-# dialog) and the one read-only `git` query it needs -- `rev-parse` for the
-# repository root. The check-override argvs are built in override-dialog.js
-# (overrideCall, blockingCall), so that file is pinned too.
+# dialog; and `whoami`, which reads only local credentials, to word that
+# dialog's "why" question) and the one read-only `git` query it needs --
+# `rev-parse` for the repository root. The check-override and whoami argvs are
+# built in override-dialog.js (overrideCall, blockingCall, whoamiCall), so that
+# file is pinned too.
 # `claude plugin validate` reports that it calls $.process.run at all; this
 # pins what it runs. Comment lines are stripped first, or the file's own
 # prose about $.process.run would count as a call site.
@@ -2127,12 +2129,13 @@ ALLOWED=$(grep -cE "'actual', 'rules', 'brief'|'actual', 'session', 'summary'|'g
 DIALOG_CODE="${WORK}/override-dialog.nocomments.js"
 grep -vE '^[[:space:]]*(//|\*|/\*)' "${HOOKS_DIR}/override-dialog.js" > "$DIALOG_CODE"
 DIALOG_ARGV=$(grep -cE "'actual', 'check-override', '--claude-hook'" "$DIALOG_CODE" || true)
+DIALOG_WHOAMI=$(grep -cE "argv: \\['actual', 'whoami'\\]" "$DIALOG_CODE" || true)
 DIALOG_OTHER=$(grep -cE "\\\$\\.|argv *= *\\[" "$DIALOG_CODE" || true)
-if [ "$SPAWNS" = "6" ] && [ "$ALLOWED" = "6" ] && [ "$DIALOG_ARGV" = "2" ] && [ "$DIALOG_OTHER" = "1" ]; then
-  pass "the mod spawns nothing but the actual CLI (brief, summary, check-override) and git rev-parse"
+if [ "$SPAWNS" = "7" ] && [ "$ALLOWED" = "7" ] && [ "$DIALOG_ARGV" = "2" ] && [ "$DIALOG_WHOAMI" = "1" ] && [ "$DIALOG_OTHER" = "1" ]; then
+  pass "the mod spawns nothing but the actual CLI (brief, summary, check-override, whoami) and git rev-parse"
 else
   fail "the mod spawns an unexpected process" \
-       "process.run sites=$SPAWNS allowed=$ALLOWED check-override argv=$DIALOG_ARGV other argv/\$ in override-dialog.js=$DIALOG_OTHER"
+       "process.run sites=$SPAWNS allowed=$ALLOWED check-override argv=$DIALOG_ARGV whoami argv=$DIALOG_WHOAMI other argv/\$ in override-dialog.js=$DIALOG_OTHER"
 fi
 
 # Both briefing paths must forward --rules-dir, or they land on different

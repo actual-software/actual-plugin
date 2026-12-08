@@ -104,12 +104,53 @@ const REASONS = [
   ['This ADR is out of date', 'adr-outdated'],
 ];
 
-export const REASON_QUESTION = {
-  question:
-    'Why keep it? To keep it without a reason, choose "Type something." and type accepted. Your organization\'s admins can see what you type there, so don\'t type a secret.',
-  header: 'Why keep it',
-  options: REASONS.map(([label]) => label),
+const REASON_LEAD = 'Why keep it? To keep it without a reason, choose "Type something." and type accepted.';
+
+// Where the typed reason goes, by `signedIn` (see `parseSignedIn`): a signed-out
+// CLI keeps it in the local override log only, a signed-in one also sends it to
+// the organization, and an unknown state keeps the sentence hedged.
+const REASON_PRIVACY = {
+  out: "What you type there stays in a log on this machine, so don't type a secret.",
+  in: "What you type there is saved in a log on this machine, and your organization's admins can see it, so don't type a secret.",
+  unknown: "What you type there is saved in a log on this machine, and if you're signed in, your organization's admins can see it, so don't type a secret.",
 };
+
+/**
+ * The "why" question after "Keep", worded for `signedIn`: true, false, or null
+ * when it isn't known.
+ */
+export function reasonQuestion(signedIn = null) {
+  const privacy = signedIn === true ? REASON_PRIVACY.in : signedIn === false ? REASON_PRIVACY.out : REASON_PRIVACY.unknown;
+  return {
+    question: `${REASON_LEAD} ${privacy}`,
+    header: 'Why keep it',
+    options: REASONS.map(([label]) => label),
+  };
+}
+
+export const REASON_QUESTION = reasonQuestion(null);
+
+/**
+ * The `actual whoami` call for `ctx`. It reads only the local credentials, with
+ * no network call, and exits 0 signed in and 2 signed out.
+ */
+export function whoamiCall(ctx) {
+  return {
+    argv: ['actual', 'whoami'],
+    init: { cwd: ctx.repoRoot ?? ctx.cwd, timeoutMs: 5000, env: ctx.env },
+  };
+}
+
+/**
+ * Whether a finished `whoamiCall` spawn says the user is signed in: true on
+ * exit 0, false on exit 2, and null for anything else, such as an error or a
+ * CLI without the command.
+ */
+export function parseSignedIn(run) {
+  if (run?.exitCode === 0) return true;
+  if (run?.exitCode === 2) return false;
+  return null;
+}
 
 /**
  * What goes after the target for the "why" answer: the code for a choice, or

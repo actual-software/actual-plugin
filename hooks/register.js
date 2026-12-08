@@ -90,7 +90,9 @@ import {
   oneLine,
   denialQuestion,
   readAnswer,
-  REASON_QUESTION,
+  reasonQuestion,
+  whoamiCall,
+  parseSignedIn,
   readReason,
   overridePrompt,
   overrideCall,
@@ -1553,9 +1555,18 @@ async function askAboutDenial($, gate, reason, options) {
   }
   const read = readAnswer(q, answer);
   if (!read.targets) return { text: read.text };
+  // Whether the typed reason leaves this machine decides how the question words it.
+  let signedIn = null;
+  try {
+    const { argv, init } = whoamiCall(ctx);
+    signedIn = parseSignedIn(await $.process.run(argv, init));
+  } catch {
+    signedIn = null;
+  }
+  const rq = reasonQuestion(signedIn);
   let why;
   try {
-    why = readReason(await $.ui.ask(REASON_QUESTION.question, { header: REASON_QUESTION.header, options: REASON_QUESTION.options }));
+    why = readReason(await $.ui.ask(rq.question, { header: rq.header, options: rq.options }));
   } catch {
     return { text: reason };
   }
