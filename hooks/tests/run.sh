@@ -3696,6 +3696,7 @@ WD_BIN="${WORK}/watchdog-bin"
 mkdir -p "$WD_BIN"
 cat > "${WD_BIN}/actual" <<'EOF'
 #!/usr/bin/env bash
+[ -n "${WD_STARTED:-}" ] && : > "$WD_STARTED"
 ( sleep 2; echo late > "$WD_CHILD" ) &
 set -m
 ( sleep 2; echo kept > "$WD_DETACHED" ) &
@@ -3727,20 +3728,31 @@ else
 fi
 # An agent may stop a hook that overran by killing the hook's process group.
 # The call's group is not the hook's, so its watchdog must live outside the
-# hook's group too and still stop the call at its limit.
-rm -f "${WORK}/wd-child"
+# hook's group too and still stop the call at its limit. The kill waits for
+# the call to start, so a hook killed before it ran anything can't pass, and
+# then a moment more for the watchdog, which starts just after the call. The
+# killed hook's temp file is left in ${WORK}, which the harness removes.
+rm -f "${WORK}/wd-child" "${WORK}/wd-started"
 set -m
-PATH="${WD_BIN}:${PATH}" WD_CHILD="${WORK}/wd-child" WD_DETACHED=/dev/null \
+TMPDIR="$WORK" PATH="${WD_BIN}:${PATH}" WD_CHILD="${WORK}/wd-child" \
+  WD_DETACHED=/dev/null WD_STARTED="${WORK}/wd-started" \
   bash -c '. "$1/lib/bootstrap.sh"; run_actual_within 1 /dev/null --version' _ "$HOOKS_DIR" \
   </dev/null >/dev/null 2>&1 &
 hook_pid=$!
 set +m
-sleep 0.3
+tries=0
+while [ ! -e "${WORK}/wd-started" ] && [ "$tries" -lt 50 ]; do
+  sleep 0.1
+  tries=$((tries + 1))
+done
+sleep 0.2
 kill -KILL -- "-${hook_pid}" 2>/dev/null
 wait "$hook_pid" 2>/dev/null
 sleep 3
-if [ ! -e "${WORK}/wd-child" ]; then
+if [ -e "${WORK}/wd-started" ] && [ ! -e "${WORK}/wd-child" ]; then
   pass "a call still stops at its limit when the agent kills the hook's process group"
+elif [ ! -e "${WORK}/wd-started" ]; then
+  fail "the hook never started its call, so killing its process group proved nothing"
 else
   fail "killing the hook's process group left the call running past its limit"
 fi
