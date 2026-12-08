@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- Hidden Markdown rule files and files with uppercase or mixed-case Markdown extensions under `.actual/rules/` now count as rule files, matching the actual CLI. Previously, repositories containing only these files could be treated as ungoverned by the plugin. Filenames consisting only of the extension no longer count in the Claude Code integration. Preserves the regular-file and symlink protections from #114. Fixes #134. See [When the plugin blocks](https://docs.actual.ai/plugin/hooks#when-the-plugin-blocks)
+- Rule files whose names start with a dot, such as `.architecture.md`, or end in capitals, such as `architecture.MD`, now count, as they do for the actual CLI. In a repository whose rule files were all named that way, the plugin used to check and brief nothing; now it checks your agent's plans and changes there, and asks you to install the CLI when it's missing. In Claude Code, a file named just `.md` no longer counts. Thanks @Habieeb (#134). See [When the plugin blocks](https://docs.actual.ai/plugin/hooks#when-the-plugin-blocks)
 
 ## [3.7.4] - 2026-12-08
 
