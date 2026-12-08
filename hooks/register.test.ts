@@ -1845,6 +1845,7 @@ test('only *.md regular files count as rule files', async (fire: any, on: any) =
 
 for (const name of [
   '.architecture.md',
+  '..md',
   'architecture.MD',
   'architecture.Md',
   'architecture.mD',
@@ -1862,9 +1863,9 @@ for (const name of [
   });
 }
 
-test('extension-only filenames do not count as rules', async (fire: any, on: any) => {
+test('extension-only and non-Markdown filenames do not count as rules', async (fire: any, on: any) => {
   const runs = harness(on, {
-    rules: ['.md', '.MD', '.Md', '.mD'],
+    rules: ['.md', '.MD', '.Md', '.mD', 'a.md.', 'md'],
   });
 
   await fire.tool.call({
