@@ -4,6 +4,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A new action release waits a week before Dependabot proposes it, so a
+    # compromised release is usually caught and pulled before it reaches us.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
     groups:
       actions:
         patterns:
