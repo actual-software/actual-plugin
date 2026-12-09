@@ -4,10 +4,17 @@ on:
   pull_request:
     paths:
       - 'hooks/**'
+      - 'skills/**'
+      - 'commands/**'
+      - 'agents/**'
       - '.claude-plugin/marketplace.json'
       - '.claude-plugin/plugin.json'
       - '.codex-plugin/plugin.json'
       - '.github/workflows/hooks.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
