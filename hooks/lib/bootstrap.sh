@@ -9,8 +9,9 @@
 # the CLI's refresh step writes .actual/rules/ itself (see adr_refresh_step).
 #
 # Portability: bash 3.2+ (stock macOS) and Linux. Deliberately depends on NOTHING
-# beyond bash builtins, `command`, `git`, and the POSIX `cat`, `mktemp`, `sleep`
-# and `rm`. In particular it never parses JSON,
+# beyond bash builtins, `command`, `git`, and the POSIX `cat`, `mktemp`, `sleep`,
+# `rm`, `mkdir`, `rmdir`, `chmod`, `mv` and `find` (with `-maxdepth` and `-mmin`,
+# which GNU, BSD and BusyBox `find` all have). In particular it never parses JSON,
 # so `jq` and `python3` are not required -- neither ships on stock macOS. JSON is
 # only ever *written* here, which is trivial. Parsing the hook envelope is the
 # CLI's job (see `actual plan-check --claude-hook`).
@@ -638,17 +639,24 @@ adr_refresh_step() {
 # holds the start in epoch seconds, read with a builtin; bash 3.2 (macOS) has no
 # clock builtin, so there it costs one `date`. A stamp that can't be read or
 # written never stops a refresh. A clock set back past the stamp starts over.
-# Concurrent hooks take a lock directory, so only one of them starts the window.
+#
+# Hooks that run at once, as a batch of parallel tool calls does, race on the
+# stamp. So a tool call's hook that finds it missing or expired claims the
+# window with a lock directory beside it and reads the stamp again, and only
+# one of them refreshes. A fresh stamp is read without the lock, which keeps
+# every other tool call as cheap as it was before the lock.
 adr_refresh_stamp() {
-  local every="${ACTUAL_ADR_REFRESH_EVERY:-$ADR_REFRESH_TOOL_EVERY_DEFAULT}" file now last="" lock=""
+  local every="${ACTUAL_ADR_REFRESH_EVERY:-$ADR_REFRESH_TOOL_EVERY_DEFAULT}" file now lock=""
   case "$every" in ''|*[!0-9]*) every=$ADR_REFRESH_TOOL_EVERY_DEFAULT ;; esac
   file=$(cache_path refreshed-at "$ADR_REFRESH_ROOT") || return 0
   printf -v now '%(%s)T' -1 2>/dev/null || now=$(date +%s 2>/dev/null) || return 0
   case "$now" in ''|*[!0-9]*) return 0 ;; esac
   if [ "$1" = tool ] && [ "$every" -gt 0 ]; then
+    adr_refresh_recent "$file" "$now" "$every" && return 1
     lock=$(cache_path refresh-lock "$ADR_REFRESH_ROOT") || return 0
-    { mkdir -p "${lock%/*}" && chmod 700 "${lock%/*}"; } 2>/dev/null
-    if ! mkdir "$lock" 2>/dev/null; then
+    # The cache directory is made only when the lock can't be.
+    if ! mkdir "$lock" 2>/dev/null \
+       && ! { mkdir -p "${lock%/*}" && chmod 700 "${lock%/*}" && mkdir "$lock"; } 2>/dev/null; then
       if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -d "$lock" ]; }; then
         # Not a lock directory, so nothing to wait for: go on without one.
         lock=""
@@ -659,21 +667,24 @@ adr_refresh_stamp() {
         return 1
       fi
     fi
-    if [ -f "$file" ]; then
-      IFS= read -r last <"$file" 2>/dev/null || true
-      # A leading zero would read as octal in $(( )); this hook never writes one.
-      case "$last" in
-        ''|*[!0-9]*|0*) ;;
-        *) if [ "$last" -le "$now" ] && [ $((now - last)) -lt "$every" ]; then
-             [ -z "$lock" ] || rmdir "$lock" 2>/dev/null
-             return 1
-           fi ;;
-      esac
+    if adr_refresh_recent "$file" "$now" "$every"; then
+      [ -z "$lock" ] || rmdir "$lock" 2>/dev/null
+      return 1
     fi
   fi
   store_cli_verdict "$file" "$now"
   [ -z "$lock" ] || rmdir "$lock" 2>/dev/null
   return 0
+}
+
+# True when stamp file $1 holds a start less than $3 seconds before $2.
+adr_refresh_recent() {
+  local last=""
+  [ -f "$1" ] || return 1
+  IFS= read -r last <"$1" 2>/dev/null || true
+  # A leading zero would read as octal in $(( )); this hook never writes one.
+  case "$last" in ''|*[!0-9]*|0*) return 1 ;; esac
+  [ "$last" -le "$2" ] && [ $(($2 - last)) -lt "$3" ]
 }
 
 # The step as the hooks run it that cannot hand context to the agent: its news
