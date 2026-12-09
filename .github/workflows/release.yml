@@ -1,14 +1,15 @@
 name: Release
 
 # A v* tag publishes a GitHub Release whose notes are that version's section of
-# CHANGELOG.md. tag-release.yml creates the tag when a version bump merges to
-# main.
+# CHANGELOG.md, with an attested tar.gz of the tagged commit and its SHA256SUMS.
+# tag-release.yml creates the tag when a version bump merges to main.
 on:
   push:
     tags:
       - 'v*'
   # A pull request that changes what a release reads runs this as a dry run:
-  # the same version check and the same notes, and nothing published.
+  # the same version check, notes and archive, and nothing attested or
+  # published.
   pull_request:
     branches: [main]
     paths:
@@ -17,6 +18,7 @@ on:
       - '.claude-plugin/plugin.json'
       - '.codex-plugin/plugin.json'
       - 'CHANGELOG.md'
+      - '.gitattributes'
 
 # One run per tag — a single tag push must not spawn duplicate releases.
 concurrency:
@@ -52,7 +54,7 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "publish=false" >> "$GITHUB_OUTPUT"
-            echo "Dry run: the version is checked and the notes written, nothing is published"
+            echo "Dry run: the version is checked, the notes written and the archive built; nothing is attested or published"
           fi
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
@@ -132,6 +134,47 @@ jobs:
           path: ${{ runner.temp }}/release-notes.md
           if-no-files-found: error
 
+      # The release's archive, a tar.gz as actual-cli's releases ship: every
+      # file tracked at the tagged commit, and a SHA256SUMS that lists it.
+      # Built here, so a pull request's dry run builds it too, and
+      # github-release attests both. The archive's bytes depend on git's
+      # version and settings, so the summary records the version and autocrlf
+      # is pinned off.
+      - name: Build the plugin archive and SHA256SUMS
+        if: steps.check.outputs.is-stable == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          NAME="actual-plugin-v$VERSION"
+          mkdir -p "$RUNNER_TEMP/dist"
+          git -c core.autocrlf=false archive --format=tar.gz --prefix="$NAME/" \
+            -o "$RUNNER_TEMP/dist/$NAME.tar.gz" HEAD
+          if ! diff <(git ls-tree -r --name-only HEAD | LC_ALL=C sort) \
+                    <(tar -tzf "$RUNNER_TEMP/dist/$NAME.tar.gz" | grep -v '/$' | sed "s|^$NAME/||" | LC_ALL=C sort); then
+            echo "::error::$NAME.tar.gz doesn't hold exactly the files tracked at this commit. Check .gitattributes for export-ignore."
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/dist"
+          sha256sum "$NAME.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo
+            echo "## Release assets"
+            echo
+            echo '```'
+            git --version
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the release assets
+        if: steps.check.outputs.is-stable == 'true'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f  # v7.0.0
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+
   github-release:
     name: GitHub Release
     needs: check
@@ -139,26 +182,28 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
-      attestations: write
+      id-token: write       # sign the attestation with Sigstore, keyless
+      attestations: write   # store it with the repository's attestations
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-        with:
-          persist-credentials: false
-
       - name: Download the release notes
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: release-notes
           path: ${{ runner.temp }}/notes
 
-      - name: Build the plugin archive and checksums
-        run: |
-          mkdir "$RUNNER_TEMP/dist"
-          git archive --format=tar.gz --prefix="actual-plugin-$GITHUB_REF_NAME/" \
-            -o "$RUNNER_TEMP/dist/actual-plugin-$GITHUB_REF_NAME.tar.gz" "$GITHUB_SHA"
-          (cd "$RUNNER_TEMP/dist" && sha256sum -- *.tar.gz > SHA256SUMS)
+      - name: Download the release assets
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/dist
 
+      - name: Check the archive against SHA256SUMS
+        working-directory: ${{ runner.temp }}/dist
+        run: sha256sum --check --strict SHA256SUMS
+
+      # Attest before publishing, so a release never appears without its
+      # attestation. Re-running a failed job attests the same files again,
+      # which is harmless.
       - name: Attest the release files
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
