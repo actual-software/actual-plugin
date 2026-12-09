@@ -6,6 +6,7 @@ on:
       - 'hooks/**'
       - 'skills/**'
       - '.github/workflows/**'
+      - '.github/dependabot.yml'
       - '.shellcheckrc'
 
 concurrency:
@@ -29,4 +30,4 @@ jobs:
       - name: actionlint
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: zizmor
-        run: pipx run zizmor==1.33.1 --no-progress .github/workflows
+        run: pipx run zizmor==1.33.1 --no-progress .github
