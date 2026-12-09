@@ -2337,14 +2337,14 @@ fi
 MOD_CODE="${WORK}/register.nocomments.js"
 grep -vE '^[[:space:]]*(//|\*|/\*)' "${HOOKS_DIR}/register.js" > "$MOD_CODE"
 SPAWNS=$(grep -c '\$\.process\.run(' "$MOD_CODE" || true)
-ALLOWED=$(grep -cE "'actual', 'rules', 'brief'|'actual', 'session', 'summary'|'git', 'rev-parse'|\\\$\\.process\\.run\\(argv, init\\)" "$MOD_CODE" || true)
+ALLOWED=$(grep -cE "'actual', 'rules', 'brief'|'actual', 'session', 'summary'|'git', 'rev-parse'|'git', 'cat-file'|\\\$\\.process\\.run\\(argv, init\\)" "$MOD_CODE" || true)
 DIALOG_CODE="${WORK}/override-dialog.nocomments.js"
 grep -vE '^[[:space:]]*(//|\*|/\*)' "${HOOKS_DIR}/override-dialog.js" > "$DIALOG_CODE"
 DIALOG_ARGV=$(grep -cE "'actual', 'check-override', '--claude-hook'" "$DIALOG_CODE" || true)
 DIALOG_WHOAMI=$(grep -cE "argv: \\['actual', 'whoami'\\]" "$DIALOG_CODE" || true)
 DIALOG_OTHER=$(grep -cE "\\\$\\.|argv *= *\\[" "$DIALOG_CODE" || true)
-if [ "$SPAWNS" = "7" ] && [ "$ALLOWED" = "7" ] && [ "$DIALOG_ARGV" = "2" ] && [ "$DIALOG_WHOAMI" = "1" ] && [ "$DIALOG_OTHER" = "1" ]; then
-  pass "the mod spawns nothing but the actual CLI (brief, summary, check-override, whoami) and git rev-parse"
+if [ "$SPAWNS" = "8" ] && [ "$ALLOWED" = "8" ] && [ "$DIALOG_ARGV" = "2" ] && [ "$DIALOG_WHOAMI" = "1" ] && [ "$DIALOG_OTHER" = "1" ]; then
+  pass "the mod spawns nothing but the actual CLI (brief, summary, check-override, whoami) and git rev-parse and cat-file"
 else
   fail "the mod spawns an unexpected process" \
        "process.run sites=$SPAWNS allowed=$ALLOWED check-override argv=$DIALOG_ARGV whoami argv=$DIALOG_WHOAMI other argv/\$ in override-dialog.js=$DIALOG_OTHER"
