@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Tool calls that run at the same time, such as a batch of parallel Reads, now refresh the rule files once per five-minute window, as the docs say. Before, each of them could start its own refresh when the window had just run out. Reported by @Habieeb (#139), fixed by @hisourav4u (#143). See [Hooks](https://docs.actual.ai/plugin/hooks#the-rule-file-refresh)
+
 ## [3.7.5] - 2026-12-08
 
 ### Fixed
