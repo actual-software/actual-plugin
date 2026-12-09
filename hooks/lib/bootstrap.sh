@@ -649,10 +649,15 @@ adr_refresh_stamp() {
     lock=$(cache_path refresh-lock "$ADR_REFRESH_ROOT") || return 0
     { mkdir -p "${lock%/*}" && chmod 700 "${lock%/*}"; } 2>/dev/null
     if ! mkdir "$lock" 2>/dev/null; then
-      [ -w "${lock%/*}" ] || return 0
-      # Only a lock left behind by a killed hook is removed.
-      [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
-      return 1
+      if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -d "$lock" ]; }; then
+        # Not a lock directory, so nothing to wait for: go on without one.
+        lock=""
+      else
+        [ -w "${lock%/*}" ] || return 0
+        # Only a lock left behind by a killed hook is removed.
+        [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+        return 1
+      fi
     fi
     if [ -f "$file" ]; then
       IFS= read -r last <"$file" 2>/dev/null || true
@@ -660,7 +665,7 @@ adr_refresh_stamp() {
       case "$last" in
         ''|*[!0-9]*|0*) ;;
         *) if [ "$last" -le "$now" ] && [ $((now - last)) -lt "$every" ]; then
-             rmdir "$lock" 2>/dev/null
+             [ -z "$lock" ] || rmdir "$lock" 2>/dev/null
              return 1
            fi ;;
       esac

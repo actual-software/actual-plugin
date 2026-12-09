@@ -3566,6 +3566,24 @@ if [ "$race_bad" = 0 ]; then
 else
   fail "concurrent tool hooks must start exactly one refresh" "rounds with more or fewer than one: ${race_bad} of 3"
 fi
+# A file or a dangling link where the lock directory goes doesn't hold refreshes back.
+lock_bad=0
+for kind in file link; do
+  lock_dir="${WORK}/lock-${kind}"; mkdir -p "$lock_dir"
+  out=$(ACTUAL_HOOK_CACHE_DIR="${lock_dir}/cache" ACTUAL_ADR_REFRESH_EVERY=300 bash -c '
+    . "$1"; ADR_REFRESH_ROOT="$2"
+    lock=$(cache_path refresh-lock "$ADR_REFRESH_ROOT"); stamp=$(cache_path refreshed-at "$ADR_REFRESH_ROOT")
+    mkdir -p "${lock%/*}"
+    if [ "$3" = file ]; then : >"$lock"; else ln -s "${lock}.gone" "$lock"; fi
+    printf "%s\n" "$(($(date +%s) - 600))" >"$stamp"
+    for n in 1 2 3; do adr_refresh_stamp tool && echo start || echo skip; done' _     "${HOOKS_DIR}/lib/bootstrap.sh" "${lock_dir}/repo" "$kind" | tr '\n' ' ')
+  [ "$out" = "start skip skip " ] || lock_bad=$((lock_bad + 1))
+done
+if [ "$lock_bad" = 0 ]; then
+  pass "a file or link in the lock path starts the window once and then throttles"
+else
+  fail "a non-directory at the lock path must not suppress refreshes" "cases failing: ${lock_bad} of 2 (last: ${out})"
+fi
 
 # News: handed to the agent at a session start or a prompt, kept until then
 # by every other hook, and said once.
