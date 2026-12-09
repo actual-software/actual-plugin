@@ -16,7 +16,8 @@
 # any news the other hooks kept, and the problems a person can act on. Past
 # that it is silent in a repository without rules, apart from one offer at a
 # pause where docs/adr/ holds decisions that no rule file carries yet
-# (docs_adr_without_rules_notice).
+# (docs_adr_without_rules_notice), and a line when a committed opt-out marker
+# keeps the session's folder ungoverned (owner_notice).
 #
 # With rules, two things, neither of which waits on the network:
 #   - A CLI that is missing, cannot run, or is older than this plugin needs
@@ -80,6 +81,8 @@ if [ "$count" -eq 0 ]; then
       notice=$(docs_adr_without_rules_notice "$files" "$ADR_REFRESH_STATE" "$installed")
     fi
   fi
+  owner_note=$(owner_notice)
+  [ -z "$owner_note" ] || notice="${owner_note}${notice:+ ${notice}}"
   if [ -n "$notice" ] || [ -n "$news" ]; then
     emit_sessionstart_context "$notice" "$news"
   fi
@@ -138,4 +141,6 @@ else
   fi
   msg="${lead}: ${count} rule file(s) in ${dir} will be checked against ${checked}. Set ACTUAL_HOOKS=off to disable."
 fi
+owner_note=$(owner_notice)
+[ -z "$owner_note" ] || msg="${msg} ${owner_note}"
 emit_sessionstart_context "$msg" "$(adr_refresh_news problems)" "${shown:-}"
