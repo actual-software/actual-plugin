@@ -10,7 +10,10 @@ updates:
       default-days: 7
     commit-message:
       prefix: ci
+    # Minor and patch releases come in one weekly PR. A major release gets a
+    # PR of its own, since it can change how a workflow behaves.
     groups:
-      actions:
-        patterns:
-          - "*"
+      actions-minor-patch:
+        update-types:
+          - minor
+          - patch
