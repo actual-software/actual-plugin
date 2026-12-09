@@ -1,0 +1,3 @@
+external-sources=true
+source-path=SCRIPTDIR
+disable=SC2034,SC2206,SC2209

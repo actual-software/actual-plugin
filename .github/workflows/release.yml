@@ -37,7 +37,7 @@ jobs:
       - name: Check if stable tag
         id: check
         run: |
-          if echo "$GITHUB_REF_NAME" | grep -qE -- '-(alpha|beta|rc|test)[.0-9]*$'; then
+          if grep -qE -- '-(alpha|beta|rc|test)[.0-9]*$' <<<"$GITHUB_REF_NAME"; then
             echo "is-stable=false" >> "$GITHUB_OUTPUT"
             echo "Skipping release for pre-release tag: $GITHUB_REF_NAME"
           else
