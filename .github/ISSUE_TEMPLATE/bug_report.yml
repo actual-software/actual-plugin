@@ -1,6 +1,6 @@
 name: Bug report
 description: Something in the skill or its Claude Code hooks doesn't work.
-labels: [bug]
+labels: [bug, "status: needs refinement"]
 body:
   - type: textarea
     id: problem
