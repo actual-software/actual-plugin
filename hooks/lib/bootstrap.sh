@@ -638,21 +638,36 @@ adr_refresh_step() {
 # holds the start in epoch seconds, read with a builtin; bash 3.2 (macOS) has no
 # clock builtin, so there it costs one `date`. A stamp that can't be read or
 # written never stops a refresh. A clock set back past the stamp starts over.
+# Concurrent hooks take a lock directory, so only one of them starts the window.
 adr_refresh_stamp() {
-  local every="${ACTUAL_ADR_REFRESH_EVERY:-$ADR_REFRESH_TOOL_EVERY_DEFAULT}" file now last=""
+  local every="${ACTUAL_ADR_REFRESH_EVERY:-$ADR_REFRESH_TOOL_EVERY_DEFAULT}" file now last="" lock=""
   case "$every" in ''|*[!0-9]*) every=$ADR_REFRESH_TOOL_EVERY_DEFAULT ;; esac
   file=$(cache_path refreshed-at "$ADR_REFRESH_ROOT") || return 0
   printf -v now '%(%s)T' -1 2>/dev/null || now=$(date +%s 2>/dev/null) || return 0
   case "$now" in ''|*[!0-9]*) return 0 ;; esac
-  if [ "$1" = tool ] && [ "$every" -gt 0 ] && [ -f "$file" ]; then
-    IFS= read -r last <"$file" 2>/dev/null || true
-    # A leading zero would read as octal in $(( )); this hook never writes one.
-    case "$last" in
-      ''|*[!0-9]*|0*) ;;
-      *) [ "$last" -le "$now" ] && [ $((now - last)) -lt "$every" ] && return 1 ;;
-    esac
+  if [ "$1" = tool ] && [ "$every" -gt 0 ]; then
+    lock=$(cache_path refresh-lock "$ADR_REFRESH_ROOT") || return 0
+    { mkdir -p "${lock%/*}" && chmod 700 "${lock%/*}"; } 2>/dev/null
+    if ! mkdir "$lock" 2>/dev/null; then
+      [ -w "${lock%/*}" ] || return 0
+      # Only a lock left behind by a killed hook is removed.
+      [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+      return 1
+    fi
+    if [ -f "$file" ]; then
+      IFS= read -r last <"$file" 2>/dev/null || true
+      # A leading zero would read as octal in $(( )); this hook never writes one.
+      case "$last" in
+        ''|*[!0-9]*|0*) ;;
+        *) if [ "$last" -le "$now" ] && [ $((now - last)) -lt "$every" ]; then
+             rmdir "$lock" 2>/dev/null
+             return 1
+           fi ;;
+      esac
+    fi
   fi
   store_cli_verdict "$file" "$now"
+  [ -z "$lock" ] || rmdir "$lock" 2>/dev/null
   return 0
 }
 

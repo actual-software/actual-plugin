@@ -3549,6 +3549,23 @@ if [ "$(refreshes)" = 2 ]; then
 else
   fail "the window must be per checkout, and 0 must turn it off" "refreshes=$(refreshes)"
 fi
+# Hooks racing on an open window: exactly one starts it.
+race_bad=0
+for round in 1 2 3; do
+  race_dir="${WORK}/race-${round}"; mkdir -p "$race_dir"
+  for i in $(seq 1 16); do
+    ACTUAL_HOOK_CACHE_DIR="${race_dir}/cache" ACTUAL_ADR_REFRESH_EVERY=300 \
+      bash -c '. "$1"; ADR_REFRESH_ROOT="$2"; adr_refresh_stamp tool && echo start' _ \
+      "${HOOKS_DIR}/lib/bootstrap.sh" "${race_dir}/repo" >"${race_dir}/out.${i}" &
+  done
+  wait
+  [ "$(cat "${race_dir}"/out.* | grep -c start)" = 1 ] || race_bad=$((race_bad + 1))
+done
+if [ "$race_bad" = 0 ]; then
+  pass "sixteen hooks racing on an open window start one refresh"
+else
+  fail "concurrent tool hooks must start exactly one refresh" "rounds with more or fewer than one: ${race_bad} of 3"
+fi
 
 # News: handed to the agent at a session start or a prompt, kept until then
 # by every other hook, and said once.
