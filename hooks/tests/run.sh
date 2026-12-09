@@ -12,6 +12,12 @@
 
 set -uo pipefail
 
+# Check required test dependencies before running the harness.
+if ! command -v jq >/dev/null 2>&1; then
+  printf 'Error: jq is required to run the hook tests. Please install jq and try again.\n' >&2
+  exit 1
+fi
+
 TESTS_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 HOOKS_DIR=$(cd -- "${TESTS_DIR}/.." && pwd)
 FIXTURES="${TESTS_DIR}/fixtures"
