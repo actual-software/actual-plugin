@@ -3584,6 +3584,66 @@ if [ "$lock_bad" = 0 ]; then
 else
   fail "a non-directory at the lock path must not suppress refreshes" "cases failing: ${lock_bad} of 2 (last: ${out})"
 fi
+# A batch of parallel Reads when the window has just run out, the case a
+# session meets: ten whole hooks at once start one refresh between them.
+race_bad=0
+for round in 1 2 3; do
+  rm -rf "${WORK}/cache"; rm -f "$RCALLS"
+  throttled "${HOOKS_DIR}/rules-brief.sh" "$READ_PAYLOAD" "$REPO_WITH_RULES"
+  stamp_at "$(( $(date +%s) - 400 ))"
+  rm -f "$RCALLS"
+  for i in $(seq 1 10); do
+    ( cd "$REPO_WITH_RULES" && env "${HOOK_ENV_UNSET[@]}" PATH="${TESTS_DIR}/bin:${PATH}" \
+        CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" \
+        ACTUAL_ADR_REFRESH_EVERY= ACTUAL_TEST_CALLS="$RCALLS" \
+        bash "${HOOKS_DIR}/rules-brief.sh" < "$READ_PAYLOAD" >/dev/null 2>&1 ) &
+  done
+  wait
+  [ "$(refreshes)" = 1 ] || race_bad=$((race_bad + 1))
+done
+if [ "$race_bad" = 0 ]; then
+  pass "ten Read hooks at once, just after the window ran out, start one refresh"
+else
+  fail "parallel Reads on an expired window must start exactly one refresh" "rounds with more or fewer than one: ${race_bad} of 3"
+fi
+# A lock on an expired window, over two Reads: one another hook holds, or
+# one left half a minute ago, keeps both back; one a killed hook left two
+# minutes ago is cleared; a symlink to a directory and another user's lock
+# are never locks.
+# A lock directory root made stands for one another user left; it needs
+# sudo without a password, which CI's runners have.
+lock_cases=("mkdir:0:a lock another hook holds" "young:0:a lock a hook left half a minute ago"
+            "old:1:a lock a killed hook left two minutes ago" "symlink:1:a symlink to a directory")
+foreign=""
+if [ "$(id -u)" != 0 ] && sudo -n true 2>/dev/null; then
+  foreign=1; lock_cases+=("foreign:1:a lock directory another user owns")
+fi
+for case in "${lock_cases[@]}"; do
+  how=${case%%:*} rest=${case#*:}
+  want=${rest%%:*} label=${rest#*:}
+  rm -rf "${WORK}/cache"; rm -f "$RCALLS"
+  throttled "${HOOKS_DIR}/rules-brief.sh" "$READ_PAYLOAD" "$REPO_WITH_RULES"
+  stamp_at "$(( $(date +%s) - 400 ))"
+  lock=$(ls "${WORK}"/cache/refreshed-at-*); lock="${WORK}/cache/refresh-lock-${lock##*/refreshed-at-}"
+  case "$how" in
+    mkdir) mkdir "$lock" ;;
+    young|old) mkdir "$lock"; age=30; [ "$how" = old ] && age=120
+      t=$(( $(date +%s) - age ))
+      touch -t "$(date -d "@$t" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$t" +%Y%m%d%H%M.%S)" "$lock" ;;
+    foreign) sudo -n mkdir "$lock" ;;
+    symlink) mkdir "${WORK}/lock-target"; ln -s "${WORK}/lock-target" "$lock" ;;
+  esac
+  rm -f "$RCALLS"
+  throttled "${HOOKS_DIR}/rules-brief.sh" "$READ_PAYLOAD" "$REPO_WITH_RULES"
+  throttled "${HOOKS_DIR}/rules-brief.sh" "$READ_PAYLOAD" "$REPO_WITH_RULES"
+  if [ "$(refreshes)" = "$want" ]; then
+    pass "an expired window with ${label} at the lock's path: ${want} refresh over two Reads"
+  else
+    fail "an expired window with ${label} at the lock's path: expected ${want} refresh over two Reads" "refreshes=$(refreshes)"
+  fi
+  rm -rf "$lock" "${WORK}/lock-target" 2>/dev/null || sudo -n rm -rf "$lock"
+done
+[ -n "$foreign" ] || printf '  [SKIP] a lock directory another user owns: needs sudo -n and a non-root user\n'
 
 # News: handed to the agent at a session start or a prompt, kept until then
 # by every other hook, and said once.
