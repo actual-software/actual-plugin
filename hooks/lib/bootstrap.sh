@@ -657,8 +657,11 @@ adr_refresh_stamp() {
     # The cache directory is made only when the lock can't be.
     if ! mkdir "$lock" 2>/dev/null \
        && ! { mkdir -p "${lock%/*}" && chmod 700 "${lock%/*}" && mkdir "$lock"; } 2>/dev/null; then
-      if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -d "$lock" ]; }; then
-        # Not a lock directory, so nothing to wait for: go on without one.
+      if [ -L "$lock" ] || { [ -e "$lock" ] && { [ ! -d "$lock" ] || [ ! -O "$lock" ] \
+           || [ ! -O "${lock%/*}" ]; }; }; then
+        # Not this user's lock directory in a cache directory this user owns,
+        # so nothing to wait for: go on without one. A lock someone else
+        # planted could never be cleared.
         lock=""
       else
         [ -w "${lock%/*}" ] || return 0
