@@ -1640,6 +1640,631 @@ else
 fi
 
 echo
+echo "=== subproject sessions: SUBDIR and PATHBASE ==="
+# A monorepo: rules at the top (svc/api has none), and a subproject with its own rules.
+MONO="${WORK}/mono"
+mkdir -p "${MONO}/svc/api" "${MONO}/pkg/src" "${MONO}/.actual/rules" "${MONO}/pkg/.actual/rules"
+git -C "$MONO" init -q
+cp "${REPO_WITH_RULES}/.actual/rules/cross-cutting-persistence-abc123.md" "${MONO}/.actual/rules/"
+cp "${REPO_WITH_RULES}/.actual/rules/cross-cutting-persistence-abc123.md" "${MONO}/pkg/.actual/rules/"
+# A repository with no rules anywhere, and a subfolder in it.
+BARE="${WORK}/bare-mono"
+mkdir -p "${BARE}/svc/api"
+git -C "$BARE" init -q
+
+# Run a hook the way Claude Code does with the session started in $3 (project dir and cwd).
+# The fake CLI records its argv and cwd to ${WORK}/sub-cap.* and every call to ${WORK}/sub-calls.
+sub_run() {
+  local script="$1" payload="$2" dir="$3"
+  shift 3
+  rm -f "${WORK}/sub-cap" "${WORK}/sub-cap".* "${WORK}/sub-calls"
+  run_hook_cwd "${HOOKS_DIR}/${script}" "${RESOLVED}/${payload}" "$dir" "$dir" \
+    ACTUAL_TEST_CAPTURE="${WORK}/sub-cap" ACTUAL_TEST_CALLS="${WORK}/sub-calls" "$@"
+}
+# The path base the CLI judges relative rule paths against: --repo when given, else its cwd.
+sub_base() {
+  local repo
+  repo=$(argv_after --repo "${WORK}/sub-cap.argv")
+  [ -n "$repo" ] && { printf '%s' "$repo"; return; }
+  cat "${WORK}/sub-cap.cwd" 2>/dev/null
+}
+sub_prompt_context() { jq -r '.hookSpecificOutput.additionalContext // ""' < "${WORK}/out" 2>/dev/null; }
+sub_rules_dir() { argv_after --rules-dir "${WORK}/sub-cap.argv"; }
+# True when the last hook run called the ADR refresh with --root $1.
+refreshed_at() { grep -qF "adr refresh --json --root $1 " "${WORK}/sub-calls" 2>/dev/null; }
+
+# SUBDIR: a session in a folder with no rules of its own is governed by the nearest
+# ancestor that has rules. Which root the CLI then gets is left to the design.
+for case_ in "turn-start.sh userpromptsubmit-turn.json allow" "impl-gate.sh stop-turn.json allow" \
+             "rules-brief.sh posttooluse-read-governed.json brief"; do
+  set -- $case_
+  for pair in "svc/api|${MONO}/.actual/rules" "pkg/src|${MONO}/pkg/.actual/rules"; do
+    sub_run "$1" "$2" "${MONO}/${pair%%|*}" ACTUAL_TEST_MODE="$3" >/dev/null
+    if [ "$(sub_rules_dir)" = "${pair#*|}" ]; then
+      pass "SUBDIR: $1 in rule-less ${pair%%|*} uses the nearest ancestor's rules"
+    else
+      fail "SUBDIR: $1 in rule-less ${pair%%|*} did not govern with ${pair#*|}" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null)"
+    fi
+  done
+done
+rm -f "${WORK}/sub-cap".*
+(cd "${MONO}/svc/api" && env "${HOOK_ENV_UNSET[@]}" -u CLAUDE_PROJECT_DIR PATH="${TESTS_DIR}/bin:${PATH}" \
+    ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" ACTUAL_HOOK_HOST=codex ACTUAL_ADR_REFRESH_EVERY=0 \
+    ACTUAL_TEST_MODE=allow ACTUAL_TEST_CAPTURE="${WORK}/sub-cap" \
+    bash "${HOOKS_DIR}/impl-gate.sh" < "${RESOLVED}/codex-stop-default.json" >/dev/null 2>&1)
+[ "$(sub_rules_dir)" = "${MONO}/.actual/rules" ] \
+  && pass "SUBDIR: impl-gate.sh under Codex in a rule-less subfolder uses the nearest ancestor's rules" \
+  || fail "SUBDIR: impl-gate.sh under Codex in a rule-less subfolder stayed ungoverned" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null)"
+
+# SUBDIR: a repository with no rules anywhere stays completely silent.
+silent=1 detail=""
+for case_ in "preflight.sh sessionstart-startup.json allow" "turn-start.sh userpromptsubmit-turn.json allow" \
+             "impl-gate.sh stop-turn.json deny" "rules-brief.sh posttooluse-read-governed.json brief" \
+             "plan-gate.sh pretooluse-plan-file.json deny"; do
+  set -- $case_
+  st=$(sub_run "$1" "$2" "${BARE}/svc/api" ACTUAL_TEST_MODE="$3")
+  if [ "$st" != 0 ] || [ -s "${WORK}/out" ] || grep -qE '^(impl-check|plan-check|rules brief)' "${WORK}/sub-calls" 2>/dev/null; then
+    silent=0 detail="${detail} $1:status=${st},out=$(head -c 120 "${WORK}/out"),calls=$(tr '\n' ';' < "${WORK}/sub-calls" 2>/dev/null)"
+  fi
+done
+[ "$silent" = 1 ] \
+  && pass "SUBDIR: a repository with no rules anywhere stays silent in a subfolder, no check called" \
+  || fail "SUBDIR: a repository with no rules anywhere was not silent" "$detail"
+
+# SUBDIR: the adr-bootstrap offer in a rule-less subfolder is the owner's own offer, the same
+# text and the same refresh root as a session started at the owner. (The fake CLI offers it
+# wherever it is asked. The real CLI 0.21.0 also offers it where rules exist.) Unchanged where
+# nothing governs.
+sub_run turn-start.sh userpromptsubmit-turn.json "${MONO}" ACTUAL_TEST_REFRESH=bootstrap >/dev/null
+owner_ctx=$(sub_prompt_context)
+sub_run turn-start.sh userpromptsubmit-turn.json "${MONO}/svc/api" ACTUAL_TEST_REFRESH=bootstrap >/dev/null
+ctx=$(sub_prompt_context)
+if printf '%s' "$ctx" | grep -qF "adr-bootstrap" && [ "$ctx" = "$owner_ctx" ] \
+   && refreshed_at "$MONO"; then
+  pass "SUBDIR: a rule-less subfolder gets the owner's own adr-bootstrap offer, as a session at the owner does"
+else
+  fail "SUBDIR: the subfolder's adr-bootstrap offer differs from the owner's" "sub=$ctx owner=$owner_ctx calls=$(tr '\n' ';' < "${WORK}/sub-calls")"
+fi
+sub_run turn-start.sh userpromptsubmit-turn.json "${BARE}/svc/api" ACTUAL_TEST_REFRESH=bootstrap >/dev/null
+if sub_prompt_context | grep -qF "adr-bootstrap"; then
+  pass "SUBDIR: the adr-bootstrap offer is unchanged where no rules exist anywhere"
+else
+  fail "SUBDIR: the adr-bootstrap offer was lost where no rules exist anywhere" "ctx=$(sub_prompt_context)"
+fi
+
+# PATHBASE: in a subproject with its own rules, the brief and the Stop check use one rules
+# directory and one path base, so a relative rule path names the same file to both.
+# Not pinned: which base that is.
+pathbase_same() {
+  local dir="$1" desc="$2" brief_rules brief_base stop_rules stop_base turn_base
+  shift 2
+  sub_run rules-brief.sh posttooluse-read-governed.json "$dir" ACTUAL_TEST_MODE=brief "$@" >/dev/null
+  brief_rules=$(sub_rules_dir) brief_base=$(sub_base)
+  sub_run impl-gate.sh stop-turn.json "$dir" ACTUAL_TEST_MODE=allow "$@" >/dev/null
+  stop_rules=$(sub_rules_dir) stop_base=$(sub_base)
+  sub_run turn-start.sh userpromptsubmit-turn.json "$dir" ACTUAL_TEST_MODE=allow "$@" >/dev/null
+  turn_base=$(sub_base)
+  if [ -n "$brief_rules" ] && [ -n "$brief_base" ] && [ "$brief_rules" = "$stop_rules" ] \
+     && [ "$brief_base" = "$stop_base" ] && [ "$stop_base" = "$turn_base" ]; then
+    pass "PATHBASE: $desc: brief, turn start and Stop share one rules dir and one path base"
+  else
+    fail "PATHBASE: $desc: brief and Stop differ" "brief=${brief_rules}@${brief_base} stop=${stop_rules}@${stop_base} turn=@${turn_base}"
+  fi
+}
+pathbase_same "${MONO}/pkg" "session in the subproject"
+pathbase_same "${MONO}" "override from the top level" ACTUAL_RULES_DIR="${MONO}/pkg/.actual/rules"
+
+# SUBDIR walk: these hold before and after a walk is built. A nearest-parent walk must never
+# cross a repository boundary, never run without a git repository or under ACTUAL_RULES_DIR,
+# and must stay silent, with no CLI call, where no rules exist at all.
+# Every gate hook, run from $2 with the project dir $1: true when all print nothing and make no
+# CLI call but the ADR refresh, which runs before the rules are counted (so no check or brief call).
+quiet_hooks() {
+  local project="$1" workdir="$2" bad="" case_ st
+  shift 2
+  local extra=("$@")
+  for case_ in "turn-start.sh userpromptsubmit-turn.json allow" "impl-gate.sh stop-turn.json deny" \
+               "rules-brief.sh posttooluse-read-governed.json brief" "plan-gate.sh pretooluse-plan-file.json deny"; do
+    set -- $case_
+    rm -f "${WORK}/sub-cap" "${WORK}/sub-cap".* "${WORK}/sub-calls"
+    st=$(run_hook_cwd "${HOOKS_DIR}/$1" "${RESOLVED}/$2" "$project" "$workdir" \
+      ACTUAL_TEST_CAPTURE="${WORK}/sub-cap" ACTUAL_TEST_CALLS="${WORK}/sub-calls" ACTUAL_TEST_MODE="$3" ${extra[@]+"${extra[@]}"})
+    if [ "$st" != 0 ] || [ -s "${WORK}/out" ] || grep -qv '^adr refresh ' "${WORK}/sub-calls" 2>/dev/null; then
+      bad="${bad} $1:status=${st},out=$(head -c 100 "${WORK}/out"),calls=$(tr '\n' ';' < "${WORK}/sub-calls" 2>/dev/null)"
+    fi
+  done
+  QUIET_DETAIL="$bad"
+  [ -z "$bad" ]
+}
+silent_in() {
+  local desc="$1"
+  shift
+  if quiet_hooks "$@"; then pass "$desc"; else fail "$desc" "$QUIET_DETAIL"; fi
+}
+
+# A worktree under <repo>/.claude/worktrees/ whose branch has no rules, while the main checkout has them.
+NW_MAIN="${WORK}/nw-main"
+mkdir -p "${NW_MAIN}/.actual/rules"
+git -C "$NW_MAIN" init -q
+git -C "$NW_MAIN" -c user.email=hooks@test.invalid -c user.name=hooks commit -q --allow-empty -m init
+cp "${REPO_WITH_RULES}/.actual/rules/cross-cutting-persistence-abc123.md" "${NW_MAIN}/.actual/rules/"
+git -C "$NW_MAIN" worktree add -q -b walk-nested "${NW_MAIN}/.claude/worktrees/x" >/dev/null 2>&1
+if [ -d "${NW_MAIN}/.claude/worktrees/x" ]; then
+  mkdir -p "${NW_MAIN}/.claude/worktrees/x/sub"
+  silent_in "WALK-GUARD: a worktree nested under the repo, branch with no rules, stays ungoverned" \
+    "$NW_MAIN" "${NW_MAIN}/.claude/worktrees/x"
+  silent_in "WALK-GUARD: a subfolder of that worktree stays ungoverned" \
+    "$NW_MAIN" "${NW_MAIN}/.claude/worktrees/x/sub"
+else
+  fail "WALK-GUARD: could not create the nested worktree fixture" ""
+fi
+
+# A nested git repository with a commit, inside a repository with top rules: a hard stop.
+NR_OUTER="${WORK}/nr-outer"
+mkdir -p "${NR_OUTER}/.actual/rules" "${NR_OUTER}/inner/sub"
+git -C "$NR_OUTER" init -q
+cp "${REPO_WITH_RULES}/.actual/rules/cross-cutting-persistence-abc123.md" "${NR_OUTER}/.actual/rules/"
+git -C "${NR_OUTER}/inner" init -q
+git -C "${NR_OUTER}/inner" -c user.email=hooks@test.invalid -c user.name=hooks commit -q --allow-empty -m init
+silent_in "WALK-GUARD: a nested git repo inside a repo with top rules is a hard stop" \
+  "${NR_OUTER}/inner/sub" "${NR_OUTER}/inner/sub"
+silent_in "WALK-GUARD: the same when the project dir is the outer repo" \
+  "$NR_OUTER" "${NR_OUTER}/inner/sub"
+
+# No git repository: rules only in a parent folder give no walk. The ceiling keeps a TMPDIR that
+# sits inside a checkout from turning this folder into part of a repository.
+NG="${WORK}/nogit"
+mkdir -p "${NG}/.actual/rules" "${NG}/sub/deep"
+cp "${REPO_WITH_RULES}/.actual/rules/cross-cutting-persistence-abc123.md" "${NG}/.actual/rules/"
+silent_in "WALK-GUARD: outside any git repo, rules only in a parent folder: no walk" \
+  "${NG}/sub/deep" "${NG}/sub/deep" GIT_CEILING_DIRECTORIES="$WORK"
+
+# ACTUAL_RULES_DIR set: the override is used as is and the root stays where it was.
+sub_run rules-brief.sh posttooluse-read-governed.json "${MONO}/svc/api" ACTUAL_TEST_MODE=brief \
+  ACTUAL_RULES_DIR="${MONO}/pkg/.actual/rules" >/dev/null
+if [ "$(sub_rules_dir)" = "${MONO}/pkg/.actual/rules" ] && [ "$(sub_base)" = "${MONO}/svc/api" ]; then
+  pass "WALK-GUARD: ACTUAL_RULES_DIR set means no walk, the root stays the session folder"
+else
+  fail "WALK-GUARD: ACTUAL_RULES_DIR set did not hold the root" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null) base=$(sub_base)"
+fi
+
+# No rules anywhere: silent, and no check or brief call, from a deeper folder than the other check uses.
+mkdir -p "${BARE}/svc/api/src/lib"
+silent_in "WALK-GUARD: no rules anywhere: silent, and no check or brief call is made" \
+  "${BARE}/svc/api/src/lib" "${BARE}/svc/api/src/lib"
+
+# Checks that need the walk (they fail on a hook without it). Layouts, shared with register.test.ts:
+# top rules, rule-less svc/api and svc/api/src/lib, subproject pkg with rules and rule-less pkg/src,
+# svc/ops with an opt-out marker, svc/mid (marker) over the rule-less svc/mid/leaf.
+mkdir -p "${MONO}/svc/api/src/lib" "${MONO}/svc/ops/.actual/rules" "${MONO}/svc/mid/leaf" "${MONO}/svc/mid/.actual/rules"
+# A marker only counts when git tracks it, so these two are committed.
+git_commit_files() {
+  local repo="$1"
+  shift
+  git -C "$repo" add -f -- "$@" && git -C "$repo" -c user.email=hooks@test.invalid -c user.name=hooks commit -q -m markers -- "$@"
+}
+: > "${MONO}/svc/ops/.actual/rules/.ungoverned"
+: > "${MONO}/svc/mid/.actual/rules/.ungoverned"
+git_commit_files "$MONO" svc/ops/.actual/rules/.ungoverned svc/mid/.actual/rules/.ungoverned
+
+# The root moves with the rules: every hook that tells the CLI a root names the owner.
+walk_root_is() {
+  local dir="$1" owner="$2" bad="" case_
+  for case_ in "rules-brief.sh posttooluse-read-governed.json brief" "turn-start.sh userpromptsubmit-turn.json allow" \
+               "impl-gate.sh stop-turn.json allow" "plan-gate.sh pretooluse-plan-file.json deny"; do
+    set -- $case_
+    sub_run "$1" "$2" "$dir" ACTUAL_TEST_MODE="$3" >/dev/null
+    if [ "$(sub_rules_dir)" != "${owner}/.actual/rules" ] || [ "$(sub_base)" != "$owner" ]; then
+      bad="${bad} $1:rules=$(sub_rules_dir),base=$(sub_base)"
+    fi
+  done
+  if [ -z "$bad" ]; then
+    pass "WALK: in ${dir#"${MONO}"/} the root and the rules dir are ${owner##*/}'s"
+  else
+    fail "WALK: in ${dir#"${MONO}"/} the root did not move to ${owner}" "$bad"
+  fi
+}
+walk_root_is "${MONO}/svc/api" "$MONO"
+walk_root_is "${MONO}/svc/api/src/lib" "$MONO"
+walk_root_is "${MONO}/pkg/src" "${MONO}/pkg"
+
+# The opt-out marker stops the walk. Each check pairs the marked folder with a governed
+# sibling, so it cannot pass on a hook that never walks.
+marker_stops() {
+  local marked="$1" open="$2" desc="$3" open_rules
+  QUIET_DETAIL=""
+  sub_run rules-brief.sh posttooluse-read-governed.json "$open" ACTUAL_TEST_MODE=brief >/dev/null
+  open_rules=$(sub_rules_dir)
+  quiet_hooks "$marked" "$marked"
+  local quiet=$?
+  if [ "$open_rules" = "${MONO}/.actual/rules" ] && [ "$quiet" = 0 ]; then
+    pass "MARKER: $desc"
+  else
+    fail "MARKER: $desc" "sibling_rules=${open_rules} marked=${QUIET_DETAIL}"
+  fi
+}
+marker_stops "${MONO}/svc/ops" "${MONO}/svc/api" "a marker in a rule-less folder keeps it ungoverned while a sibling is governed by the parent"
+marker_stops "${MONO}/svc/mid/leaf" "${MONO}/svc/api" "a marker in an ancestor of the session folder stops the walk there"
+
+# A folder with its own rules is governed by them even when it also carries the marker.
+cp "${REPO_WITH_RULES}/.actual/rules/cross-cutting-persistence-abc123.md" "${MONO}/svc/ops/.actual/rules/"
+sub_run turn-start.sh userpromptsubmit-turn.json "${MONO}/svc/ops" ACTUAL_TEST_MODE=allow >/dev/null
+if [ "$(sub_rules_dir)" = "${MONO}/svc/ops/.actual/rules" ]; then
+  pass "MARKER: a folder with rules and a marker is governed by its own rules"
+else
+  fail "MARKER: a folder with rules and a marker lost its own rules" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null)"
+fi
+rm -f "${MONO}/svc/ops/.actual/rules/cross-cutting-persistence-abc123.md"
+
+# In a rule-less subfolder the adr-bootstrap offer at session start is the owner's own, and is unchanged with no rules.
+sub_run preflight.sh sessionstart-startup.json "${MONO}" ACTUAL_TEST_MODE=allow ACTUAL_TEST_REFRESH=bootstrap >/dev/null
+owner_ctx=$(sub_prompt_context)
+sub_run preflight.sh sessionstart-startup.json "${MONO}/svc/api" ACTUAL_TEST_MODE=allow ACTUAL_TEST_REFRESH=bootstrap >/dev/null
+ctx=$(sub_prompt_context)
+if printf '%s' "$ctx" | grep -qF "adr-bootstrap" && [ "$(printf '%s' "$ctx" | grep -cF "adr-bootstrap")" = "$(printf '%s' "$owner_ctx" | grep -cF "adr-bootstrap")" ] \
+   && refreshed_at "$MONO"; then
+  pass "WALK: preflight in a rule-less subfolder relays the owner's own adr-bootstrap offer, refreshed at the owner"
+else
+  fail "WALK: preflight's offer in a rule-less subfolder is not the owner's" "sub=$ctx owner=$owner_ctx calls=$(tr '\n' ';' < "${WORK}/sub-calls")"
+fi
+sub_run preflight.sh sessionstart-startup.json "${BARE}/svc/api" ACTUAL_TEST_MODE=allow ACTUAL_TEST_REFRESH=bootstrap >/dev/null
+if sub_prompt_context | grep -qF "adr-bootstrap"; then
+  pass "WALK: preflight's adr-bootstrap offer is unchanged where no rules exist anywhere"
+else
+  fail "WALK: preflight lost its adr-bootstrap offer where no rules exist anywhere" "ctx=$(sub_prompt_context)"
+fi
+
+# One line at session start names the owner, only when the walk moved the root.
+owner_line() { printf 'This folder has no rules of its own, so this session is governed by the rules in %s.' "$1"; }
+for pair in "svc/api|${MONO}" "svc/api/src/lib|${MONO}" "pkg/src|${MONO}/pkg"; do
+  sub_run preflight.sh sessionstart-startup.json "${MONO}/${pair%%|*}" ACTUAL_TEST_MODE=allow >/dev/null
+  if [ "$(sub_prompt_context | grep -cF "$(owner_line "${pair#*|}")")" = 1 ]; then
+    pass "WALK: session start in ${pair%%|*} says once which rules govern it"
+  else
+    fail "WALK: session start in ${pair%%|*} does not name ${pair#*|}" "ctx=$(sub_prompt_context)"
+  fi
+done
+for dir in "$MONO" "${MONO}/pkg"; do
+  sub_run preflight.sh sessionstart-startup.json "$dir" ACTUAL_TEST_MODE=allow >/dev/null
+  if ! sub_prompt_context | grep -qF "has no rules of its own"; then
+    pass "WALK: session start in ${dir#"${WORK}"/}, which has its own rules, says nothing about an owner"
+  else
+    fail "WALK: session start in ${dir#"${WORK}"/}, which has its own rules, names an owner" "ctx=$(sub_prompt_context)"
+  fi
+done
+
+# When a committed marker stopped the walk, session start says so once, naming the folder
+# that holds it, and names no owner.
+marker_line() { printf 'No rules govern this session: %s/.actual/rules/.ungoverned is committed' "$1"; }
+for pair in "svc/ops|${MONO}/svc/ops" "svc/mid/leaf|${MONO}/svc/mid"; do
+  sub_run preflight.sh sessionstart-startup.json "${MONO}/${pair%%|*}" ACTUAL_TEST_MODE=allow >/dev/null
+  if [ "$(sub_prompt_context | grep -cF "$(marker_line "${pair#*|}")")" = 1 ] && ! sub_prompt_context | grep -qF "has no rules of its own"; then
+    pass "MARKER: session start in ${pair%%|*} says once that the marker in ${pair#*|} stopped the walk"
+  else
+    fail "MARKER: session start in ${pair%%|*} does not say the marker stopped the walk" "ctx=$(sub_prompt_context)"
+  fi
+done
+for dir in "$MONO" "${MONO}/svc/api" "${BARE}/svc/api"; do
+  sub_run preflight.sh sessionstart-startup.json "$dir" ACTUAL_TEST_MODE=allow >/dev/null
+  if ! sub_prompt_context | grep -qF "No rules govern this session"; then
+    pass "MARKER: session start in ${dir#"${WORK}"/}, where no marker stopped the walk, says nothing about one"
+  else
+    fail "MARKER: session start in ${dir#"${WORK}"/} names a marker" "ctx=$(sub_prompt_context)"
+  fi
+done
+
+echo
+echo "=== subproject walk: repository boundaries, ADR owners, tracked markers ==="
+# Run impl-gate under Codex, whose project dir is its cwd $1. True when it made no CLI call but the refresh.
+codex_quiet() {
+  rm -f "${WORK}/sub-cap".* "${WORK}/sub-calls"; rm -rf "${WORK}/cache"
+  (cd "$1" && env "${HOOK_ENV_UNSET[@]}" -u CLAUDE_PROJECT_DIR PATH="${TESTS_DIR}/bin:${PATH}" \
+      ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" ACTUAL_HOOK_HOST=codex ACTUAL_ADR_REFRESH_EVERY=0 \
+      ACTUAL_TEST_MODE=allow ACTUAL_TEST_CAPTURE="${WORK}/sub-cap" ACTUAL_TEST_CALLS="${WORK}/sub-calls" \
+      bash "${HOOKS_DIR}/impl-gate.sh" < "${RESOLVED}/codex-stop-default.json" >/dev/null 2>&1) \
+    && [ ! -e "${WORK}/sub-cap.argv" ] && ! grep -qv '^adr refresh ' "${WORK}/sub-calls" 2>/dev/null
+}
+git_commit_empty() { git -C "$1" -c user.email=hooks@test.invalid -c user.name=hooks commit -q --allow-empty -m init; }
+# A rule file in the folder $1 and the same governed hooks as a session in it would start.
+with_rules() { mkdir -p "$1/.actual/rules"; cp "${REPO_WITH_RULES}/.actual/rules/cross-cutting-persistence-abc123.md" "$1/.actual/rules/"; }
+
+# WALK fixtures: an outer checkout with rules, and inside it a checkout of its own with none.
+UB_OUTER="${WORK}/ub-outer"
+mkdir -p "${UB_OUTER}/inner/src"
+git -C "$UB_OUTER" init -q
+with_rules "$UB_OUTER"
+git -C "${UB_OUTER}/inner" init -q                      # unborn: no commit yet
+mkdir -p "${NW_MAIN}/.claude/worktrees/x/src"
+SM_SRC="${WORK}/sm-src"
+mkdir -p "$SM_SRC"
+git -C "$SM_SRC" init -q
+git_commit_empty "$SM_SRC"
+SM_OUT="${WORK}/sm-outer"
+mkdir -p "$SM_OUT"
+git -C "$SM_OUT" init -q
+with_rules "$SM_OUT"
+git_commit_empty "$SM_OUT"
+git -C "$SM_OUT" -c protocol.file.allow=always -c user.email=hooks@test.invalid -c user.name=hooks \
+  submodule add -q "$SM_SRC" sm >/dev/null 2>&1
+mkdir -p "${SM_OUT}/sm/src"
+
+# After a `/cd` into the outer checkout the session keeps its project dir inside the inner one
+# while git (run from the new cwd) names the outer toplevel. The inner checkout's boundary still
+# holds: nothing from the outer rules governs, and Stop does not run with them.
+cd_stays_ungoverned() {
+  local project="$1" outer="$2" desc="$3" outer_rules
+  sub_run rules-brief.sh posttooluse-read-governed.json "$outer" ACTUAL_TEST_MODE=brief >/dev/null
+  outer_rules=$(sub_rules_dir)
+  quiet_hooks "$project" "$outer"
+  local quiet=$?
+  if [ "$outer_rules" = "${outer}/.actual/rules" ] && [ "$quiet" = 0 ]; then
+    pass "WALK: $desc, then /cd into the outer checkout: stays ungoverned"
+  else
+    fail "WALK: $desc, then /cd into the outer checkout" "outer_rules=${outer_rules} hooks=${QUIET_DETAIL}"
+  fi
+}
+cd_stays_ungoverned "${NR_OUTER}/inner/sub" "$NR_OUTER" "a rule-less nested repo subfolder"
+cd_stays_ungoverned "${UB_OUTER}/inner/src" "$UB_OUTER" "an unborn nested repo subfolder"
+cd_stays_ungoverned "${NW_MAIN}/.claude/worktrees/x/src" "$NW_MAIN" "a worktree subfolder under .claude/worktrees"
+cd_stays_ungoverned "${SM_OUT}/sm/src" "$SM_OUT" "a submodule subfolder"
+[ -f "${SM_OUT}/sm/.git" ] && pass "WALK: the submodule fixture's .git is a file" || fail "WALK: the submodule fixture was not created" "ls=$(ls -a "${SM_OUT}/sm" 2>&1 | tr '\n' ' ')"
+
+# WALK: sessions launched inside a worktree or submodule subfolder, Claude and Codex. A walk that
+# does not stop at the checkout (no stop, or a stop that sees only a .git directory) reaches
+# the outer rules from here.
+silent_in "WALK: Claude launched in a worktree subfolder under .claude/worktrees stays ungoverned" \
+  "${NW_MAIN}/.claude/worktrees/x/src" "${NW_MAIN}/.claude/worktrees/x/src"
+if codex_quiet "${NW_MAIN}/.claude/worktrees/x/src"; then
+  pass "WALK: Codex in a worktree subfolder under .claude/worktrees stays ungoverned"
+else
+  fail "WALK: Codex in a worktree subfolder was governed by the outer rules" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null)"
+fi
+silent_in "WALK: Claude launched in a submodule subfolder stays ungoverned" "${SM_OUT}/sm/src" "${SM_OUT}/sm/src"
+if codex_quiet "${SM_OUT}/sm/src"; then
+  pass "WALK: Codex in a submodule subfolder stays ungoverned"
+else
+  fail "WALK: Codex in a submodule subfolder was governed by the outer rules" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null)"
+fi
+
+# WALK: decision files under docs/adr/ decide where the ADR refresh runs and nothing
+# else: at the start folder when it holds them, otherwise at the owner. README, index and
+# template files are not decisions.
+ADR_MONO="${WORK}/adr-mono"
+mkdir -p "${ADR_MONO}/pkg/docs/adr" "${ADR_MONO}/pkg/src" "${ADR_MONO}/plain/src" "${ADR_MONO}/tpl/docs/adr" "${ADR_MONO}/tpl/src"
+git -C "$ADR_MONO" init -q
+with_rules "$ADR_MONO"
+printf '# 1. Validate request bodies with zod\n' > "${ADR_MONO}/pkg/docs/adr/0001-zod.md"
+printf '# ADRs\n' > "${ADR_MONO}/tpl/docs/adr/README.md"
+printf '# Template\n' > "${ADR_MONO}/tpl/docs/adr/template.md"
+for pair in "pkg|${ADR_MONO}/pkg" "pkg/src|${ADR_MONO}" "plain/src|${ADR_MONO}" "tpl/src|${ADR_MONO}"; do
+  sub_run preflight.sh sessionstart-startup.json "${ADR_MONO}/${pair%%|*}" ACTUAL_TEST_MODE=allow >/dev/null
+  if refreshed_at "${pair#*|}"; then
+    pass "WALK: the ADR refresh from ${pair%%|*} runs at ${pair#*|}"
+  else
+    fail "WALK: the ADR refresh from ${pair%%|*} did not run at ${pair#*|}" "calls=$(tr '\n' ';' < "${WORK}/sub-calls")"
+  fi
+done
+# The refresh writes pkg's own rules, which then govern a session in pkg/src, not the top rules.
+sub_run preflight.sh sessionstart-startup.json "${ADR_MONO}/pkg" ACTUAL_TEST_MODE=allow ACTUAL_TEST_REFRESH=write >/dev/null
+sub_run rules-brief.sh posttooluse-read-governed.json "${ADR_MONO}/pkg/src" ACTUAL_TEST_MODE=brief >/dev/null
+if [ -f "${ADR_MONO}/pkg/.actual/rules/fake-adr-0001.md" ] && [ ! -e "${ADR_MONO}/.actual/rules/fake-adr-0001.md" ] \
+   && [ "$(sub_rules_dir)" = "${ADR_MONO}/pkg/.actual/rules" ] && [ "$(sub_base)" = "${ADR_MONO}/pkg" ]; then
+  pass "WALK: a subproject with its own ADRs writes and then uses its own rules, not the parent's"
+else
+  fail "WALK: the subproject's own ADRs did not govern it" "rules=$(sub_rules_dir) base=$(sub_base) wrote_pkg=$([ -f "${ADR_MONO}/pkg/.actual/rules/fake-adr-0001.md" ] && echo y || echo n)"
+fi
+rm -rf "${ADR_MONO}/pkg/.actual"
+
+# MARKER: the opt-out marker counts only when git tracks it. A marker the agent writes, or one that
+# was never committed, does not silence a governed folder.
+TRK="${WORK}/trk-mono"
+mkdir -p "${TRK}/svc/api/src" "${TRK}/svc/new/.actual/rules" "${TRK}/svc/kept/.actual/rules"
+git -C "$TRK" init -q
+with_rules "$TRK"
+: > "${TRK}/svc/new/.actual/rules/.ungoverned"
+: > "${TRK}/svc/kept/.actual/rules/.ungoverned"
+git_commit_files "$TRK" svc/kept/.actual/rules/.ungoverned
+sub_run rules-brief.sh posttooluse-read-governed.json "${TRK}/svc/new" ACTUAL_TEST_MODE=brief >/dev/null
+if [ "$(sub_rules_dir)" = "${TRK}/.actual/rules" ]; then
+  pass "MARKER: an untracked marker is ignored, the folder is governed by the parent"
+else
+  fail "MARKER: an untracked marker silenced a governed folder" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null)"
+fi
+sub_run preflight.sh sessionstart-startup.json "${TRK}/svc/new" ACTUAL_TEST_MODE=allow >/dev/null
+if sub_prompt_context | grep -qF "$(owner_line "$TRK")" && ! sub_prompt_context | grep -qF "No rules govern this session"; then
+  pass "MARKER: with an untracked marker, session start names the parent's rules, not the marker"
+else
+  fail "MARKER: with an untracked marker, session start did not name the parent's rules" "ctx=$(sub_prompt_context)"
+fi
+if quiet_hooks "${TRK}/svc/kept" "${TRK}/svc/kept"; then
+  pass "MARKER: a committed marker is honoured"
+else
+  fail "MARKER: a committed marker was not honoured" "$QUIET_DETAIL"
+fi
+sub_run impl-gate.sh stop-turn.json "${TRK}/svc/api" ACTUAL_TEST_MODE=deny >/dev/null
+before=$(sub_rules_dir)
+mkdir -p "${TRK}/svc/api/.actual/rules"
+: > "${TRK}/svc/api/.actual/rules/.ungoverned"
+sub_run impl-gate.sh stop-turn.json "${TRK}/svc/api" ACTUAL_TEST_MODE=deny >/dev/null
+if [ "$before" = "${TRK}/.actual/rules" ] && [ "$(sub_rules_dir)" = "${TRK}/.actual/rules" ]; then
+  pass "MARKER: a marker written mid-session does not silence Stop"
+else
+  fail "MARKER: a marker written mid-session silenced Stop" "before=$before after=$(sub_rules_dir)"
+fi
+
+# MARKER: the marker's exact name. A differently cased name is not the marker, on a case-insensitive
+# disk too (the default on macOS). Tracked, so only the spelling is in question.
+CASE="${WORK}/case-mono"
+mkdir -p "${CASE}/svc/up/.actual/rules"
+git -C "$CASE" init -q
+with_rules "$CASE"
+: > "${CASE}/svc/up/.actual/rules/.UNGOVERNED"
+git_commit_files "$CASE" svc/up/.actual/rules/.UNGOVERNED
+sub_run rules-brief.sh posttooluse-read-governed.json "${CASE}/svc/up" ACTUAL_TEST_MODE=brief >/dev/null
+if [ "$(sub_rules_dir)" = "${CASE}/.actual/rules" ]; then
+  pass "MARKER: .UNGOVERNED is not the marker"
+else
+  fail "MARKER: .UNGOVERNED silenced a governed folder" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null) disk=$([ -e "${CASE}/svc/up/.actual/rules/.ungoverned" ] && echo case-insensitive || echo case-sensitive)"
+fi
+
+# The same when the tracked name differs from the disk's: committed as .ungoverned, then renamed
+# by case. A file test on the committed name still finds it on a case-insensitive disk.
+mkdir -p "${CASE}/svc/ren/.actual/rules"
+: > "${CASE}/svc/ren/.actual/rules/.ungoverned"
+git_commit_files "$CASE" svc/ren/.actual/rules/.ungoverned
+mv "${CASE}/svc/ren/.actual/rules/.ungoverned" "${CASE}/svc/ren/.actual/rules/.tmp-ren" \
+  && mv "${CASE}/svc/ren/.actual/rules/.tmp-ren" "${CASE}/svc/ren/.actual/rules/.UNGOVERNED"
+sub_run rules-brief.sh posttooluse-read-governed.json "${CASE}/svc/ren" ACTUAL_TEST_MODE=brief >/dev/null
+if [ "$(sub_rules_dir)" = "${CASE}/.actual/rules" ]; then
+  pass "MARKER: a tracked .ungoverned renamed to .UNGOVERNED on disk is not the marker"
+else
+  fail "MARKER: a tracked .ungoverned renamed to .UNGOVERNED on disk silenced a governed folder" "argv=$(cat "${WORK}/sub-cap.argv" 2>/dev/null)"
+fi
+
+# WALK: decision files never stop the walk. A file under docs/adr/ in any format, tracked or
+# not, leaves the parent's rules governing until a rule file exists.
+A2="${WORK}/adr2-mono"
+mkdir -p "${A2}/svc/web/src" "${A2}/legacy/src" "${A2}/legacy/docs/adr"
+git -C "$A2" init -q
+with_rules "$A2"
+printf '# 1. Record architecture decisions\n\nDate: 2026-01-01\n\n## Status\n\nAccepted\n' > "${A2}/legacy/docs/adr/0001-record.md"
+git_commit_files "$A2" legacy/docs/adr/0001-record.md
+stop_rules() { sub_run impl-gate.sh stop-turn.json "$1" ACTUAL_TEST_MODE=deny "${@:2}" >/dev/null; sub_rules_dir; }
+for extra in "" ACTUAL_ADR_REFRESH=off; do
+  rm -rf "${A2}/svc/web/docs"
+  before=$(stop_rules "${A2}/svc/web/src" ${extra:+"$extra"})
+  mkdir -p "${A2}/svc/web/docs/adr"
+  printf '# 1. mine\n' > "${A2}/svc/web/docs/adr/0001-x.md"
+  after=$(stop_rules "${A2}/svc/web/src" ${extra:+"$extra"})
+  if [ "$before" = "${A2}/.actual/rules" ] && [ "$after" = "$before" ]; then
+    pass "WALK: an untracked ADR written mid-session does not silence Stop (${extra:-refresh on})"
+  else
+    fail "WALK: an untracked ADR written mid-session silenced Stop (${extra:-refresh on})" "before=$before after=$after"
+  fi
+done
+for start in legacy legacy/src; do
+  got=$(stop_rules "${A2}/${start}")
+  if [ "$got" = "${A2}/.actual/rules" ]; then
+    pass "WALK: an ADR in another format (no v2 header) in ${start} leaves the parent governing"
+  else
+    fail "WALK: an ADR in another format in ${start} ended the parent's governance" "rules=$got"
+  fi
+done
+# The refresh itself still runs at the start folder when it holds the decision files, and at
+# the owner when it does not (the ADR_MONO pairs above). Here the report of that refresh run
+# from legacy writes nothing, so the parent governs.
+sub_run preflight.sh sessionstart-startup.json "${A2}/legacy/src" ACTUAL_TEST_MODE=allow >/dev/null
+if refreshed_at "$A2"; then pass "WALK: the refresh from legacy/src (no decision files there) runs at the owner"
+else fail "WALK: the refresh from legacy/src did not run at the owner" "calls=$(tr '\n' ';' < "${WORK}/sub-calls")"; fi
+sub_run preflight.sh sessionstart-startup.json "${A2}/legacy" ACTUAL_TEST_MODE=allow >/dev/null
+if refreshed_at "${A2}/legacy"; then pass "WALK: the refresh from legacy (decision files there) runs there"
+else fail "WALK: the refresh from legacy did not run in legacy" "calls=$(tr '\n' ';' < "${WORK}/sub-calls")"; fi
+# One process: rules-brief.sh refreshes at the start folder, then briefs from the rules that
+# refresh wrote there, not from the owner it resolved before the write.
+rm -rf "${ADR_MONO}/pkg/.actual"
+sub_run rules-brief.sh posttooluse-read-governed.json "${ADR_MONO}/pkg" ACTUAL_TEST_MODE=brief ACTUAL_TEST_REFRESH=write >/dev/null
+if [ "$(sub_rules_dir)" = "${ADR_MONO}/pkg/.actual/rules" ]; then
+  pass "WALK: rules-brief.sh uses the rules its own refresh just wrote in the start folder"
+else
+  fail "WALK: rules-brief.sh briefed from the owner it resolved before the refresh" "rules=$(sub_rules_dir)"
+fi
+rm -rf "${ADR_MONO}/pkg/.actual"
+
+# MARKER: the marker counts only when it is in HEAD. git add is one command away from an agent.
+ST="${WORK}/stg-mono"
+mkdir -p "${ST}/svc/api/.actual/rules"
+git -C "$ST" init -q
+with_rules "$ST"
+git_commit_empty "$ST"
+: > "${ST}/svc/api/.actual/rules/.ungoverned"
+git -C "$ST" add -f svc/api/.actual/rules/.ungoverned
+sub_run impl-gate.sh stop-turn.json "${ST}/svc/api" ACTUAL_TEST_MODE=deny >/dev/null
+if [ "$(sub_rules_dir)" = "${ST}/.actual/rules" ]; then
+  pass "MARKER: a staged marker does not count, Stop runs with the parent's rules"
+else
+  fail "MARKER: a staged marker silenced Stop" "rules=$(sub_rules_dir)"
+fi
+git_commit_files "$ST" svc/api/.actual/rules/.ungoverned
+if quiet_hooks "${ST}/svc/api" "${ST}/svc/api"; then pass "MARKER: the same marker once committed counts"
+else fail "MARKER: the committed marker did not count" "$QUIET_DETAIL"; fi
+
+# MARKER: with .actual/ gitignored, git add refuses the marker, so it is never committed and the
+# folder stays governed by the parent. Only a force-added marker would count.
+IGN="${WORK}/ign-mono"
+mkdir -p "${IGN}/svc/off/.actual/rules"
+git -C "$IGN" init -q
+with_rules "$IGN"
+printf '.actual/\n' > "${IGN}/.gitignore"
+git_commit_files "$IGN" .gitignore
+: > "${IGN}/svc/off/.actual/rules/.ungoverned"
+ign_add=added
+git -C "$IGN" add -- svc/off/.actual/rules/.ungoverned 2>/dev/null || ign_add=refused
+sub_run preflight.sh sessionstart-startup.json "${IGN}/svc/off" ACTUAL_TEST_MODE=allow >/dev/null
+ign_ctx=$(sub_prompt_context)
+sub_run impl-gate.sh stop-turn.json "${IGN}/svc/off" ACTUAL_TEST_MODE=deny >/dev/null
+if [ "$ign_add" = refused ] && [ "$(sub_rules_dir)" = "${IGN}/.actual/rules" ] \
+   && printf '%s' "$ign_ctx" | grep -qF "$(owner_line "$IGN")"; then
+  pass "MARKER: with .actual/ gitignored, git add refuses the marker and the parent's rules still govern"
+else
+  fail "MARKER: with .actual/ gitignored, the marker was added or silenced the folder" "add=$ign_add rules=$(sub_rules_dir) ctx=$ign_ctx"
+fi
+git_commit_files "$IGN" svc/off/.actual/rules/.ungoverned
+if quiet_hooks "${IGN}/svc/off" "${IGN}/svc/off"; then pass "MARKER: with .actual/ gitignored, a force-added and committed marker counts"
+else fail "MARKER: with .actual/ gitignored, a force-added and committed marker did not count" "$QUIET_DETAIL"; fi
+
+# WALK: the walk ends at once when its start is not under its toplevel.
+out=$(perl -e 'alarm 3; exec @ARGV' bash -c '. "$1"; rules_owner /a/b /c' _ "${HOOKS_DIR}/lib/bootstrap.sh" 2>&1)
+st=$?
+if [ "$st" = 0 ] && [ "$out" = "/a/b" ]; then
+  pass "WALK: rules_owner ends, and gives the start, when the start is not under the toplevel"
+else
+  fail "WALK: rules_owner did not end for a start outside the toplevel" "status=$st (142 is the alarm) out=$out"
+fi
+
+# WALK: a toplevel of / is not walked, as in the mod: nothing is looked up.
+: > "${WORK}/lookups"
+out=$(perl -e 'alarm 3; exec @ARGV' bash -c '. "$1"; L=$2; rules_count() { echo "$1" >> "$L"; printf 0; }; rules_owner /x/y /; cat "$L"' _ "${HOOKS_DIR}/lib/bootstrap.sh" "${WORK}/lookups" 2>&1)
+if [ "$out" = "/x/y" ]; then
+  pass "WALK: with a toplevel of / the start is returned without a walk"
+else
+  fail "WALK: a toplevel of / was walked" "out=$out"
+fi
+
+# WALK: a folder without .actual/rules costs no lookup, so no process, on the walk.
+mkdir -p "${WORK}/nodirs/a/b"
+: > "${WORK}/lookups"
+perl -e 'alarm 5; exec @ARGV' bash -c '. "$1"; L=$2; rules_count() { echo count >> "$L"; printf 0; }; has_opt_out() { echo marker >> "$L"; return 1; }; rules_owner "$3/a/b" "$3" >/dev/null' \
+  _ "${HOOKS_DIR}/lib/bootstrap.sh" "${WORK}/lookups" "${WORK}/nodirs"
+if [ ! -s "${WORK}/lookups" ]; then pass "WALK: the walk makes no rules or marker lookup in a folder without .actual/rules"
+else fail "WALK: the walk looked up rules or a marker in folders that have no .actual/rules" "lookups=$(tr '\n' ' ' < "${WORK}/lookups")"; fi
+
+# WALK: a toplevel with a trailing slash ends the walk too.
+out=$(perl -e 'alarm 3; exec @ARGV' bash -c '. "$1"; rules_owner /c/d /c/' _ "${HOOKS_DIR}/lib/bootstrap.sh" 2>&1)
+st=$?
+if [ "$st" = 0 ] && [ "$out" = "/c/d" ]; then
+  pass "WALK: rules_owner ends, and gives the start, for a toplevel with a trailing slash"
+else
+  fail "WALK: rules_owner did not end for a toplevel with a trailing slash" "status=$st (142 is the alarm) out=$out"
+fi
+
+# WALK: a toplevel with two trailing slashes ends the walk too.
+out=$(perl -e 'alarm 3; exec @ARGV' bash -c '. "$1"; rules_owner /c/d /c//' _ "${HOOKS_DIR}/lib/bootstrap.sh" 2>&1)
+st=$?
+if [ "$st" = 0 ] && [ "$out" = "/c/d" ]; then
+  pass "WALK: rules_owner ends, and gives the start, for a toplevel with two trailing slashes"
+else
+  fail "WALK: rules_owner did not end for a toplevel with two trailing slashes" "status=$st (142 is the alarm) out=$out"
+fi
+
+# WALK: without a docs/adr folder the refresh step counts no decision files, so forks no process.
+mkdir -p "${WORK}/noadr"
+: > "${WORK}/lookups"
+(cd "${WORK}/noadr" && CLAUDE_PROJECT_DIR="${WORK}/noadr" ACTUAL_ADR_REFRESH=off perl -e 'alarm 5; exec @ARGV' bash -c '. "$1"; L=$2; docs_adr_decision_files() { echo count >> "$L"; printf 0; }; adr_refresh_step tool' \
+  _ "${HOOKS_DIR}/lib/bootstrap.sh" "${WORK}/lookups")
+if [ ! -s "${WORK}/lookups" ]; then pass "WALK: the refresh step counts no decision files in a folder without docs/adr"
+else fail "WALK: the refresh step counted decision files in a folder without docs/adr" "calls=$(wc -l < "${WORK}/lookups" | tr -d ' ')"; fi
+
+echo
 echo "=== SessionStart matcher ==="
 matcher=$(jq -r '.hooks.SessionStart[0].matcher // ""' "${HOOKS_DIR}/hooks.json")
 missing=""
@@ -2327,8 +2952,9 @@ fi
 # `check-override --claude-hook` to record an override the user chose in the
 # dialog or typed, and to list the denying gate's blocking rules for that
 # dialog; and `whoami`, which reads the sign-in, to word that
-# dialog's "why" question) and the one read-only `git` query it needs --
-# `rev-parse` for the repository root. The check-override and whoami argvs are
+# dialog's "why" question) and the two read-only `git` queries it needs --
+# `rev-parse` for the repository root and `cat-file` for whether an opt-out
+# marker is committed. The check-override and whoami argvs are
 # built in override-dialog.js (overrideCall, blockingCall, whoamiCall), so that
 # file is pinned too.
 # `claude plugin validate` reports that it calls $.process.run at all; this
@@ -3207,6 +3833,24 @@ for cmd in \
     fail "must allow: $cmd" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
   fi
 done
+
+# A walk-up root keeps the auto-allow: the owner's root and rules dir, from a rule-less subfolder.
+WALK_ROOT="${ALLOW_BASE}/walk"
+mkdir -p "${WALK_ROOT}/.actual/rules" "${WALK_ROOT}/packages/api"
+git -C "$WALK_ROOT" init -q
+cp "${REPO_WITH_RULES}/.actual/rules/"*.md "${WALK_ROOT}/.actual/rules/"
+st=$(bash_call "actual rules report-use --claude-session s1 --turn 3-0123abcd --repo ${WALK_ROOT} --rules-dir ${WALK_ROOT}/.actual/rules --none" "" "${WALK_ROOT}/packages/api")
+if [ "$st" = "0" ] && [ "$(decision)" = "allow" ]; then
+  pass "WALK: report-use-allow allows report-use with the owner's root from a rule-less subfolder"
+else
+  fail "WALK: report-use-allow refused the owner's root from a rule-less subfolder" "status=$st out=$(cat "${WORK}/out")"
+fi
+st=$(bash_call "actual rules report-use --claude-session s1 --turn 3-0123abcd --repo ${WALK_ROOT}/packages/api --none" "" "${WALK_ROOT}/packages/api")
+if [ "$st" = "0" ] && [ "$(decision)" != "allow" ]; then
+  pass "WALK: report-use-allow still refuses a --repo that is not the resolved root"
+else
+  fail "WALK: report-use-allow allowed a --repo that is not the resolved root" "status=$st out=$(cat "${WORK}/out")"
+fi
 
 for cmd in \
   "$BASE --none | sh" \

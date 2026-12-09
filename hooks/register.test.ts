@@ -48,6 +48,15 @@ function harness(
     rules?: (string | { name: string; kind: string; isLink?: boolean })[] | null;
     // Collects every $.fs.list path, so a test can see the rules dir checked.
     listed?: string[];
+    // Entries by rules directory, for a test with rules in some folders and not others. A directory
+    // not named rejects, as a missing one does. Takes the place of `rules` when given.
+    rulesByDir?: Record<string, (string | { name: string; kind: string; isLink?: boolean })[]>;
+    // Folders whose `.git` entry exists (a file or a directory). Given, `$.fs.exists` answers for
+    // a `.git` path from this list alone, so a test can place the boundary of a checkout.
+    gitDirs?: string[];
+    // Folders whose opt-out marker is in HEAD. Given, `git cat-file -e HEAD:...` succeeds for these alone.
+    // Without it every marker counts as tracked.
+    trackedMarkers?: string[];
     // Collects every spawn, git and CLI alike, as `{ argv, init }`.
     spawns?: any[];
     // The shell's directory moves with each `cd` in a Bash command, as it does
@@ -113,6 +122,7 @@ function harness(
     return { value: undefined };
   });
   on('fs.exists', async (_$: any, e: any) => {
+    if (opts.gitDirs && String(e.path).endsWith('/.git')) return { value: opts.gitDirs.includes(e.path) };
     const existing = typeof opts.existing === 'function' ? opts.existing() : opts.existing;
     return { value: existing ? existing.includes(e.path) : true };
   });
@@ -124,7 +134,8 @@ function harness(
   on('fs.list', async (_$: any, e: any) => {
     opts.listed?.push(e.path);
     if (opts.rules === null) throw new Error(`ENOENT: ${e.path}`);
-    const entries = opts.rules ?? ['R-001.md'];
+    if (opts.rulesByDir && !opts.rulesByDir[e.path]) throw new Error(`ENOENT: ${e.path}`);
+    const entries = opts.rulesByDir ? opts.rulesByDir[e.path] : (opts.rules ?? ['R-001.md']);
     return {
       value: entries.map((entry) => ({
         kind: 'file',
@@ -193,6 +204,10 @@ function harness(
       return { value: { exitCode: opts.helpExit ?? 0, stdout, stderr: '' } };
     }
     // The repo-root query is not a brief; answer it without recording a run.
+    if (e.argv?.[0] === 'git' && e.argv[1] === 'cat-file') {
+      const tracked = !opts.trackedMarkers || opts.trackedMarkers.includes(e.init?.cwd);
+      return { value: { exitCode: tracked ? 0 : 1, stdout: '', stderr: '' } };
+    }
     if (e.argv?.[0] === 'git') {
       return { value: { exitCode: 0, stdout: `${opts.gitRoot ?? opts.root ?? '/repo'}\n`, stderr: '' } };
     }
@@ -778,6 +793,276 @@ test('a subproject named by CLAUDE_PROJECT_DIR wins over the outer repo', async 
 
   expect(runs.length).toBe(1);
   expect(runs[0].argv).toContain('/repo/pkg/api/.actual/rules');
+});
+
+// --- Subfolder sessions: the nearest folder with rules, up to the git toplevel ---------------
+// Layouts shared with hooks/tests/run.sh: top rules at /repo, rule-less svc/api and svc/api/src/lib,
+// subproject /repo/pkg with rules and a rule-less pkg/src, an opt-out marker in svc/ops.
+
+const TOP_RULES = { '/repo/.actual/rules': ['R-001.md'] };
+const walkRun = async (fire: any, on: any, opts: any, file: string) => {
+  const runs = harness(on, { gitDirs: opts.gitRoot ? [`${opts.gitRoot}/.git`] : [], ...opts });
+  await fire.tool.call({ tool: 'Read', file_path: file, tool_use_id: 'walk_1' });
+  return runs;
+};
+
+for (const [dir, owner] of [
+  ['/repo/svc/api', '/repo'],
+  ['/repo/svc/api/src/lib', '/repo'],
+  ['/repo/pkg/src', '/repo/pkg'],
+]) {
+  test(`a rule-less ${dir} is briefed from ${owner}, the nearest folder with rules`, async (fire: any, on: any) => {
+    const rulesByDir = { ...TOP_RULES, '/repo/pkg/.actual/rules': ['R-001.md'] };
+    const runs = await walkRun(fire, on, { cwd: dir, root: dir, gitRoot: '/repo', env: {}, rulesByDir }, `${dir}/a.ts`);
+    expect(runs.length).toBe(1);
+    expect(runs[0].argv.slice(0, 8)).toEqual([
+      'actual', 'rules', 'brief', '--claude-hook', '--repo', owner, '--rules-dir', `${owner}/.actual/rules`,
+    ]);
+  });
+}
+
+test('a marker in a rule-less folder stops the walk, and the walk resumes without it', async (fire: any, on: any) => {
+  // The launch root stands in for CLAUDE_PROJECT_DIR, so one test cannot move the session between
+  // folders. The marker comes and goes instead, which also shows the walk is not cached.
+  const o: any = {
+    cwd: '/repo/svc/ops', root: '/repo/svc/ops', gitRoot: '/repo', gitDirs: ['/repo/.git'], env: {},
+    rulesByDir: { ...TOP_RULES, '/repo/svc/ops/.actual/rules': [{ name: '.ungoverned', kind: 'file' }] },
+  };
+  const runs = harness(on, o);
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/svc/ops/a.ts', tool_use_id: 'm_1' });
+  expect(runs.length).toBe(0);
+  o.rulesByDir['/repo/svc/ops/.actual/rules'] = [];
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/svc/ops/b.ts', tool_use_id: 'm_2' });
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv).toContain('/repo/.actual/rules');
+});
+
+test('a marker in an ancestor of the session folder stops the walk there', async (fire: any, on: any) => {
+  const o: any = {
+    cwd: '/repo/svc/mid/leaf', root: '/repo/svc/mid/leaf', gitRoot: '/repo', gitDirs: ['/repo/.git'], env: {},
+    rulesByDir: { ...TOP_RULES, '/repo/svc/mid/.actual/rules': [{ name: '.ungoverned', kind: 'file' }] },
+  };
+  const runs = harness(on, o);
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/svc/mid/leaf/a.ts', tool_use_id: 'm_3' });
+  expect(runs.length).toBe(0);
+  o.rulesByDir['/repo/svc/mid/.actual/rules'] = [];
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/svc/mid/leaf/b.ts', tool_use_id: 'm_4' });
+  expect(runs.length).toBe(1);
+});
+
+test('a folder with rules and a marker is governed by its own rules', async (fire: any, on: any) => {
+  const rulesByDir = { ...TOP_RULES, '/repo/svc/ops/.actual/rules': ['R-001.md', { name: '.ungoverned', kind: 'file' }] };
+  const runs = await walkRun(fire, on, { cwd: '/repo/svc/ops', root: '/repo/svc/ops', gitRoot: '/repo', env: {}, rulesByDir }, '/repo/svc/ops/a.ts');
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv).toContain('/repo/svc/ops/.actual/rules');
+});
+
+test('a worktree nested under the project, branch without rules, stays ungoverned', async (fire: any, on: any) => {
+  const wt = '/repo/.claude/worktrees/x';
+  const runs = await walkRun(fire, on, {
+    cwd: wt, root: wt, gitRoot: wt, env: { CLAUDE_PROJECT_DIR: '/repo' }, rulesByDir: TOP_RULES,
+  }, `${wt}/a.ts`);
+  expect(runs.length).toBe(0);
+});
+
+test('a nested git repo inside a repo with top rules is a hard stop', async (fire: any, on: any) => {
+  const runs = await walkRun(fire, on, {
+    cwd: '/repo/inner/sub', root: '/repo/inner/sub', gitRoot: '/repo/inner', env: {}, rulesByDir: TOP_RULES,
+  }, '/repo/inner/sub/a.ts');
+  expect(runs.length).toBe(0);
+});
+
+test('outside any git repo, rules only in a parent folder: no walk', async (fire: any, on: any) => {
+  const listed: string[] = [];
+  const runs = await walkRun(fire, on, {
+    cwd: '/repo/sub', root: '/repo/sub', gitRoot: '', env: {}, rulesByDir: TOP_RULES, listed,
+  }, '/repo/sub/a.ts');
+  expect(runs.length).toBe(0);
+  expect(listed).not.toContain('/repo/.actual/rules');
+});
+
+test('ACTUAL_RULES_DIR set means no walk, the root stays the session folder', async (fire: any, on: any) => {
+  const override = '/repo/pkg/.actual/rules';
+  const runs = await walkRun(fire, on, {
+    cwd: '/repo/svc/api', root: '/repo/svc/api', gitRoot: '/repo', env: { ACTUAL_RULES_DIR: override },
+    rulesByDir: { ...TOP_RULES, [override]: ['R-001.md'] },
+  }, '/repo/svc/api/a.ts');
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv.slice(4, 8)).toEqual(['--repo', '/repo/svc/api', '--rules-dir', override]);
+});
+
+test('no rules anywhere: no brief and no spawn but the repo root probe', async (fire: any, on: any) => {
+  const spawns: any[] = [];
+  const runs = await walkRun(fire, on, {
+    cwd: '/repo/svc/api', root: '/repo/svc/api', gitRoot: '/repo', env: {}, rulesByDir: {}, spawns,
+  }, '/repo/svc/api/a.ts');
+  expect(runs.length).toBe(0);
+  expect(spawns.every((e: any) => e.argv[0] === 'git')).toBe(true);
+});
+
+// --- Repository boundaries, ADR owners, tracked markers ---------------------------------------
+
+// A session starts in the rule-less subfolder `${inner}/src`, then `/cd` moves it to the outer checkout
+// /repo, which has rules. The mod's launch root stays the subfolder, while git (asked from the new
+// root) names /repo. The boundary of the inner checkout still holds.
+for (const [what, inner] of [
+  ['a nested repo', '/repo/inner'],
+  ['an unborn nested repo', '/repo/unborn'],
+  ['a worktree under .claude/worktrees', '/repo/.claude/worktrees/x'],
+  ['a submodule', '/repo/sm'],
+]) {
+  test(`${what}: after /cd into the outer checkout its subfolder stays ungoverned`, async (fire: any, on: any) => {
+    const o: any = {
+      cwd: `${inner}/src`, root: `${inner}/src`, gitRoot: inner, env: {}, rulesByDir: TOP_RULES,
+      gitDirs: ['/repo/.git', `${inner}/.git`],
+    };
+    const runs = harness(on, o);
+    await fire.tool.call({ tool: 'Read', file_path: `${inner}/src/a.ts`, tool_use_id: 'cd_1' });
+    Object.assign(o, { cwd: '/repo', root: '/repo', gitRoot: '/repo' });
+    await fire.tool.call({ tool: 'Read', file_path: `${inner}/src/b.ts`, tool_use_id: 'cd_2' });
+    expect(runs.length).toBe(0);
+  });
+}
+
+test('the same /cd with no checkout boundary in the way is governed by the outer rules', async (fire: any, on: any) => {
+  const o: any = {
+    cwd: '/repo/inner/src', root: '/repo/inner/src', gitRoot: '/repo', env: {}, rulesByDir: TOP_RULES,
+    gitDirs: ['/repo/.git'],
+  };
+  const runs = harness(on, o);
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/inner/src/a.ts', tool_use_id: 'cd_3' });
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv).toContain('/repo/.actual/rules');
+});
+
+for (const [what, inner] of [
+  ['Claude launched in a worktree subfolder under .claude/worktrees', '/repo/.claude/worktrees/x'],
+  ['Claude launched in a submodule subfolder', '/repo/sm'],
+]) {
+  test(`${what} stays ungoverned`, async (fire: any, on: any) => {
+    const runs = await walkRun(fire, on, {
+      cwd: `${inner}/src`, root: `${inner}/src`, gitRoot: inner, env: {}, rulesByDir: TOP_RULES,
+      gitDirs: ['/repo/.git', `${inner}/.git`],
+    }, `${inner}/src/a.ts`);
+    expect(runs.length).toBe(0);
+  });
+}
+
+// Decision files under docs/adr/ never stop the walk: the ADR refresh is a hook matter, and until
+// it has written a rule file the parent's rules govern. In any format, tracked or not.
+const ADR_DIR = '/repo/pkg/docs/adr';
+const adrWalk = async (fire: any, on: any, adr: Record<string, any[]>) =>
+  walkRun(fire, on, {
+    cwd: '/repo/pkg/src', root: '/repo/pkg/src', gitRoot: '/repo', env: {},
+    rulesByDir: { ...TOP_RULES, ...adr },
+  }, '/repo/pkg/src/a.ts');
+
+test('a rule-less subproject with ADRs and no rule file is still briefed from the parent', async (fire: any, on: any) => {
+  const runs = await adrWalk(fire, on, { [ADR_DIR]: ['0001-zod.md'] });
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv).toContain('/repo/.actual/rules');
+});
+
+test('decision files in a subfolder of docs/adr leave the parent governing too', async (fire: any, on: any) => {
+  const runs = await adrWalk(fire, on, {
+    [ADR_DIR]: ['README.md', { name: '2026', kind: 'dir' }],
+    [`${ADR_DIR}/2026`]: ['0002-zod.md'],
+  });
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv).toContain('/repo/.actual/rules');
+});
+
+test('a subproject whose refresh wrote rules is briefed from its own, ADRs beside them', async (fire: any, on: any) => {
+  const runs = await adrWalk(fire, on, { [ADR_DIR]: ['0001-zod.md'], '/repo/pkg/.actual/rules': ['R-002.md'] });
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv).toContain('/repo/pkg/.actual/rules');
+});
+
+test('an ADR written mid-session does not take a governed folder out of governance', async (fire: any, on: any) => {
+  const o: any = {
+    cwd: '/repo/svc/web', root: '/repo/svc/web', gitRoot: '/repo', gitDirs: ['/repo/.git'], env: {},
+    rulesByDir: { ...TOP_RULES },
+  };
+  const runs = harness(on, o);
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/svc/web/a.ts', tool_use_id: 'adr_1' });
+  o.rulesByDir['/repo/svc/web/docs/adr'] = ['0001-x.md'];
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/svc/web/b.ts', tool_use_id: 'adr_2' });
+  expect(runs.length).toBe(2);
+});
+
+test('a git toplevel of / is not walked', async (fire: any, on: any) => {
+  const runs = await walkRun(fire, on, {
+    cwd: '/x/y', root: '/x/y', gitRoot: '/', env: {}, rulesByDir: { '/.actual/rules': ['R-001.md'] },
+  }, '/x/y/a.ts');
+  expect(runs.length).toBe(0);
+});
+
+// The opt-out marker counts only when it is in HEAD.
+const OPS = { '/repo/svc/ops/.actual/rules': [{ name: '.ungoverned', kind: 'file' }] };
+const opsRun = async (fire: any, on: any, trackedMarkers: string[]) =>
+  walkRun(fire, on, {
+    cwd: '/repo/svc/ops', root: '/repo/svc/ops', gitRoot: '/repo', env: {}, rulesByDir: { ...TOP_RULES, ...OPS }, trackedMarkers,
+  }, '/repo/svc/ops/a.ts');
+
+test('an untracked marker is ignored: the folder is governed by the parent', async (fire: any, on: any) => {
+  const runs = await opsRun(fire, on, []);
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv).toContain('/repo/.actual/rules');
+});
+
+test('a tracked marker is honoured', async (fire: any, on: any) => {
+  const runs = await opsRun(fire, on, ['/repo/svc/ops']);
+  expect(runs.length).toBe(0);
+});
+
+test('a marker written mid-session does not silence a governed folder', async (fire: any, on: any) => {
+  const o: any = {
+    cwd: '/repo/svc/api', root: '/repo/svc/api', gitRoot: '/repo', gitDirs: ['/repo/.git'], env: {},
+    rulesByDir: { ...TOP_RULES }, trackedMarkers: [],
+  };
+  const runs = harness(on, o);
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/svc/api/a.ts', tool_use_id: 'mid_1' });
+  o.rulesByDir['/repo/svc/api/.actual/rules'] = [{ name: '.ungoverned', kind: 'file' }];
+  await fire.tool.call({ tool: 'Read', file_path: '/repo/svc/api/b.ts', tool_use_id: 'mid_2' });
+  expect(runs.length).toBe(2);
+});
+
+test('git is asked about a marker only when a marker exists', async (fire: any, on: any) => {
+  const spawns: any[] = [];
+  await walkRun(fire, on, {
+    cwd: '/repo/svc/api', root: '/repo/svc/api', gitRoot: '/repo', env: {}, rulesByDir: TOP_RULES, spawns,
+  }, '/repo/svc/api/a.ts');
+  expect(spawns.some((e: any) => e.argv?.[1] === 'cat-file' || e.argv?.[1] === 'ls-files')).toBe(false);
+});
+
+test('the marker is looked up in HEAD, so a staged marker does not count', async (fire: any, on: any) => {
+  const spawns: any[] = [];
+  const runs = await walkRun(fire, on, {
+    cwd: '/repo/svc/ops', root: '/repo/svc/ops', gitRoot: '/repo', env: {}, rulesByDir: { ...TOP_RULES, ...OPS },
+    trackedMarkers: [], spawns,
+  }, '/repo/svc/ops/a.ts');
+  const asked = spawns.filter((e: any) => e.argv?.[0] === 'git' && e.argv[1] !== 'rev-parse');
+  expect(asked.map((e: any) => e.argv)).toEqual([['git', 'cat-file', '-e', 'HEAD:./.actual/rules/.ungoverned']]);
+  expect(runs.length).toBe(1);
+});
+
+test('a differently cased marker name is not the marker', async (fire: any, on: any) => {
+  const runs = await walkRun(fire, on, {
+    cwd: '/repo/svc/up', root: '/repo/svc/up', gitRoot: '/repo', env: {},
+    rulesByDir: { ...TOP_RULES, '/repo/svc/up/.actual/rules': [{ name: '.UNGOVERNED', kind: 'file' }] },
+  }, '/repo/svc/up/a.ts');
+  expect(runs.length).toBe(1);
+  expect(runs[0].argv).toContain('/repo/.actual/rules');
+});
+
+// One walk per handler: a Read five folders down looks into its own folder once, not once for the
+// rules dir and once more for the repo root.
+test('a handler resolves the root once', async (fire: any, on: any) => {
+  const listed: string[] = [];
+  const dir = '/repo/a/b/c/d/e';
+  const runs = await walkRun(fire, on, { cwd: dir, root: dir, gitRoot: '/repo', env: {}, rulesByDir: TOP_RULES, listed }, `${dir}/x.ts`);
+  expect(runs.length).toBe(1);
+  expect(listed.filter((p) => p === `${dir}/.actual/rules`).length).toBe(1);
 });
 
 test('the repo root is probed once per session, not once per command', async (fire: any, on: any) => {

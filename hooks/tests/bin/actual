@@ -395,6 +395,7 @@ if [ "$subcommand" = "rules" ] && [ "${2:-}" = "brief" ]; then
   fi
   if [ -n "${ACTUAL_TEST_CAPTURE:-}" ]; then
     printf '%s\n' "$@" > "${ACTUAL_TEST_CAPTURE}.argv"
+    printf '%s\n' "$PWD" > "${ACTUAL_TEST_CAPTURE}.cwd"
   fi
   payload=$(cat)
   if [ -n "${ACTUAL_TEST_CAPTURE:-}" ]; then
@@ -529,6 +530,7 @@ fi
 
 if [ -n "${ACTUAL_TEST_CAPTURE:-}" ]; then
   printf '%s\n' "$@" > "${ACTUAL_TEST_CAPTURE}.argv"
+  printf '%s\n' "$PWD" > "${ACTUAL_TEST_CAPTURE}.cwd"
 fi
 
 payload=$(cat)
