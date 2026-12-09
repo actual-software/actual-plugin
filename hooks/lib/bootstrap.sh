@@ -670,6 +670,11 @@ adr_refresh_stamp() {
         return 1
       fi
     fi
+    # The hook that held the lock may have written the stamp in a later second
+    # than this one read the clock, which the check would take for a clock set
+    # back, so the clock is read again.
+    printf -v now '%(%s)T' -1 2>/dev/null || now=$(date +%s 2>/dev/null) || now=""
+    case "$now" in ''|*[!0-9]*) [ -z "$lock" ] || rmdir "$lock" 2>/dev/null; return 0 ;; esac
     if adr_refresh_recent "$file" "$now" "$every"; then
       [ -z "$lock" ] || rmdir "$lock" 2>/dev/null
       return 1

@@ -3644,6 +3644,23 @@ for case in "${lock_cases[@]}"; do
   rm -rf "$lock" "${WORK}/lock-target" 2>/dev/null || sudo -n rm -rf "$lock"
 done
 [ -n "$foreign" ] || printf '  [SKIP] a lock directory another user owns: needs sudo -n and a non-root user\n'
+# A hook that read the clock in one second and gets the lock after another
+# hook wrote the stamp in the next one still sees that stamp as recent: one
+# refresh between them. The first hook's mkdir of the lock is held back 1.5 s.
+clock_dir="${WORK}/clock"; mkdir -p "${clock_dir}/cache"
+printf '%s\n' "$(( $(date +%s) - 400 ))" > "${clock_dir}/cache/refreshed-at-$(b=${clock_dir}/repo; b=${b//_/_u}; printf '%s' "${b//\//_s}")"
+ACTUAL_HOOK_CACHE_DIR="${clock_dir}/cache" ACTUAL_ADR_REFRESH_EVERY=300 bash -c '. "$1"; ADR_REFRESH_ROOT="$2"
+  mkdir() { case "$1" in *refresh-lock-*) sleep 1.5 ;; esac; command mkdir "$@"; }
+  adr_refresh_stamp tool && echo start' _ "${HOOKS_DIR}/lib/bootstrap.sh" "${clock_dir}/repo" > "${clock_dir}/slow" &
+sleep 1.1
+ACTUAL_HOOK_CACHE_DIR="${clock_dir}/cache" ACTUAL_ADR_REFRESH_EVERY=300 bash -c '. "$1"; ADR_REFRESH_ROOT="$2"
+  adr_refresh_stamp tool && echo start' _ "${HOOKS_DIR}/lib/bootstrap.sh" "${clock_dir}/repo" > "${clock_dir}/fast"
+wait
+if [ "$(cat "${clock_dir}/slow" "${clock_dir}/fast" | grep -c start)" = 1 ]; then
+  pass "a hook that gets the lock in a later second than it read the clock doesn't refresh again"
+else
+  fail "a stamp written in a later second must count as recent under the lock" "slow=$(cat "${clock_dir}/slow") fast=$(cat "${clock_dir}/fast")"
+fi
 
 # News: handed to the agent at a session start or a prompt, kept until then
 # by every other hook, and said once.
