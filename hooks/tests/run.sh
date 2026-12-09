@@ -2219,6 +2219,26 @@ else
        "process.run sites=$SPAWNS allowed=$ALLOWED check-override argv=$DIALOG_ARGV whoami argv=$DIALOG_WHOAMI other argv/\$ in override-dialog.js=$DIALOG_OTHER"
 fi
 
+# The check above counts `$.process.run(argv, init)` sites but not where their
+# argv comes from, so a call site that took its argv from any other function
+# would still pass. Pin it: each such site must take `{ argv, init }`, on the
+# line just before, from one of override-dialog.js's builders, and each
+# builder must feed exactly one site.
+BUILDER_SITES=$(awk '
+  /\$\.process\.run\(argv, init\)/ {
+    b = prev
+    if (b ~ /const \{ argv, init \} = (overrideCall|blockingCall|whoamiCall)\(/) { sub(/.*= /, "", b); sub(/\(.*/, "", b) } else b = "UNPINNED"
+    print b
+  }
+  { prev = $0 }
+' "$MOD_CODE" | sort | tr '\n' ' ')
+if [ "$BUILDER_SITES" = "blockingCall overrideCall whoamiCall " ]; then
+  pass "each process.run(argv, init) takes its argv from its own override-dialog.js builder"
+else
+  fail "a process.run(argv, init) site takes its argv from somewhere other than a pinned builder" \
+       "builders feeding the sites: ${BUILDER_SITES:-none}(want blockingCall overrideCall whoamiCall)"
+fi
+
 # Both briefing paths must forward --rules-dir, or they land on different
 # brief-memory keys (session_id + agent_id + rules_dir) and one read briefs
 # twice -- and in a monorepo the mod governs against the wrong rule set.
