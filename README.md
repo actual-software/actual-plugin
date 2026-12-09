@@ -148,7 +148,7 @@ Contributions are welcome, whether that's a bug report, an idea or a pull reques
 
 Some good ways in:
 
-- **Report what you hit.** [Open an issue](https://github.com/actual-software/actual-plugin/issues/new/choose) for a bug or a feature request. A check that got something wrong, a confusing message and a rough edge in Codex are all worth reporting.
+- **Open a Prompt Request.** Describe the problem and what you'd like instead in a [Prompt Request](https://github.com/actual-software/actual-plugin/issues/new?template=prompt_request.yml), or [report a bug](https://github.com/actual-software/actual-plugin/issues/new?template=bug_report.yml). You don't need to write code: once a maintainer approves the request, a coding agent builds it in a pull request that credits you. A check that got something wrong, a confusing message and a rough edge in Codex are all worth reporting. [CONTRIBUTING.md](CONTRIBUTING.md#start-with-a-prompt-request) says how a request becomes a change.
 - **Fix a hook or add a test.** The hooks are plain shell, and the tests replay recorded hook payloads from `hooks/tests/fixtures/`, so a payload that reproduces a bug is a useful contribution on its own.
 - **Improve a skill.** The skills are Markdown. If one gave your agent a wrong step, or missed a case, change the text.
 

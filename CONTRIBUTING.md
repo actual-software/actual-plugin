@@ -1,5 +1,21 @@
 # Contributing
 
+## Start with a Prompt Request
+
+The most useful contribution is a clear problem, so we ask you to open a [Prompt Request](https://github.com/actual-software/actual-plugin/issues/new?template=prompt_request.yml) before you write code. A Prompt Request is an issue that says what's wrong or missing and what should be true instead. You don't need to be a developer or know how to write prompts. A prompt, a prototype branch, logs or a failing test help, but none of them is required.
+
+Here's what happens to it:
+
+1. **Refine.** A maintainer reads it, reproduces or investigates it, and replies with what we found, a proposed scope and acceptance criteria. We settle the scope together in the issue. While that's open, the issue carries `status: needs refinement`.
+2. **Approve.** A maintainer decides whether the change fits the plugin's direction. `status: approved` means yes. If it doesn't fit, we say why and close it.
+3. **Implement.** Once the scope and criteria are settled, a maintainer adds `status: ready for agent`. Only then does a coding agent build it, working in our development environment under this repository's rules, tests and architecture decisions.
+4. **Review.** The agent opens a pull request that links your issue and shows how each acceptance criterion was checked. A maintainer reviews it and decides whether to merge, as with any pull request.
+5. **Credit.** The pull request names you, and its commits carry a `Co-authored-by` trailer with your GitHub account, so the change counts toward your profile even though you didn't write the code.
+
+Bug reports follow the same steps. Use the [Bug report](https://github.com/actual-software/actual-plugin/issues/new?template=bug_report.yml) form when something that should work doesn't.
+
+We still accept pull requests. If you've already written a fix, open it, and link the issue it solves if there is one; [What happens to your pull request](#what-happens-to-your-pull-request) says how we land it. For anything bigger than a small fix, a Prompt Request first saves you building something we'd ask you to change. We're trying this way of contributing for a couple of months and will revisit it based on how it goes.
+
 ## Bump the plugin version in every user-facing pull request
 
 The plugin ships to two agents, Claude Code and Codex, and each updates an installed copy only when the manifest's `version` changes. Claude Code compares `version` in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) with the installed copy, for auto-update and for `claude plugin update`. Codex reads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) and installs each version into a cache folder of its own, `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>/`, so it keeps running the old folder until the version moves. A change merged without a new version reaches people who install afterwards, and nobody who already has the plugin gets it until a later pull request raises the version. Merging to `main` is the release.
