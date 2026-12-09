@@ -657,8 +657,9 @@ async function readEnvSettings($) {
 //
 // So the mod asks git the same question the hook asks, and applies the same
 // rule: when CLAUDE_PROJECT_DIR and the git toplevel are nested, the deeper
-// path is the more specific context and wins; otherwise the active checkout
-// does. See resolve_repo_root in bootstrap.sh for why each case is that way.
+// path is where the session starts; otherwise the active checkout does. From
+// that start the walk in rulesOwner moves up to the folder whose rules govern
+// it. See resolve_repo_root in bootstrap.sh for why each case is that way.
 // One git spawn per session and project root, cached. `/cd` and a worktree
 // move change $.session.root() and a shell `cd` does not, so only a real move
 // asks again.
