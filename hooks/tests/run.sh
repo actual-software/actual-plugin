@@ -2223,20 +2223,40 @@ fi
 # argv comes from, so a call site that took its argv from any other function
 # would still pass. Pin it: each such site must take `{ argv, init }`, on the
 # line just before, from one of override-dialog.js's builders, and each
-# builder must feed exactly one site.
+# builder must feed exactly one site. Blank and comment-only lines between the
+# two don't count; a line that has code after a `*/` does. The builder line
+# must be that one statement with plain arguments, and the site's line may name
+# argv and init only in the call, so neither line can change them on the side.
+# Each builder name must come from the plain import list from
+# ./override-dialog.js and appear nowhere else, so no alias or local function
+# can stand in for it. This reads register.js itself, since $MOD_CODE drops a
+# `/* ... */ code` line whole.
 BUILDER_SITES=$(awk '
+  NF == 0 { next }
+  /^[[:space:]]*(\/\/|\*|\/\*)/ && !/\*\/[[:space:]]*[^[:space:]]/ { next }
+  { r = $0; uses += gsub(/(^|[^[:alnum:]_$])(overrideCall|blockingCall|whoamiCall)([^[:alnum:]_$]|$)/, "", r) }
+  /^import \{[[:space:]]*$/ { inblk = 1; block = "" }
+  inblk && /^[[:space:]]*(overrideCall|blockingCall|whoamiCall),[[:space:]]*$/ { n = $0; gsub(/[[:space:],]/, "", n); block = block " " n }
+  /^\} from .\.\/override-dialog\.js.;[[:space:]]*$/ { k = split(block, a, " "); for (i = 1; i <= k; i++) print "import:" a[i] }
+  /^\}/ { inblk = 0 }
   /\$\.process\.run\(argv, init\)/ {
-    b = prev
-    if (b ~ /const \{ argv, init \} = (overrideCall|blockingCall|whoamiCall)\(/) { sub(/.*= /, "", b); sub(/\(.*/, "", b) } else b = "UNPINNED"
+    b = "UNPINNED"
+    r = $0
+    names = gsub(/(^|[^[:alnum:]_$])(argv|init)([^[:alnum:]_$]|$)/, "", r)
+    if (names == 2 && prev ~ /^[[:space:]]*const \{ argv, init \} = (overrideCall|blockingCall|whoamiCall)\([[:alnum:]_$, ]*\);[[:space:]]*$/) {
+      b = prev; sub(/^.*= /, "", b); sub(/\(.*/, "", b)
+    }
     print b
   }
   { prev = $0 }
-' "$MOD_CODE" | sort | tr '\n' ' ')
-if [ "$BUILDER_SITES" = "blockingCall overrideCall whoamiCall " ]; then
+  END { print "uses=" uses }
+' "${HOOKS_DIR}/register.js" | LC_ALL=C sort | tr '\n' ' ')
+WANT_BUILDERS="blockingCall import:blockingCall import:overrideCall import:whoamiCall overrideCall uses=6 whoamiCall "
+if [ "$BUILDER_SITES" = "$WANT_BUILDERS" ]; then
   pass "each process.run(argv, init) takes its argv from its own override-dialog.js builder"
 else
   fail "a process.run(argv, init) site takes its argv from somewhere other than a pinned builder" \
-       "builders feeding the sites: ${BUILDER_SITES:-none}(want blockingCall overrideCall whoamiCall)"
+       "got: ${BUILDER_SITES:-none}(want $WANT_BUILDERS)"
 fi
 
 # Both briefing paths must forward --rules-dir, or they land on different
