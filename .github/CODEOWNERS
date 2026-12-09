@@ -9,6 +9,7 @@
 /.codex-plugin/ @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum
 /.github/workflows/ @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum
 /.github/dependabot.yml @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum
+/.github/scripts/ @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum
 
 # Changing who owns what needs a review too.
 /.github/CODEOWNERS @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum

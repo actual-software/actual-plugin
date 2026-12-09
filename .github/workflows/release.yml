@@ -174,3 +174,34 @@ jobs:
             --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
             --verify-tag \
             "$RUNNER_TEMP"/dist/*
+
+  sign-release:
+    name: Sign Release
+    needs: [check, github-release]
+    if: needs.check.outputs.publish == 'true' && needs.check.outputs.is-stable == 'true' && vars.RELEASE_SIGNING_KMS_KEY != ''
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3
+        with:
+          workload_identity_provider: ${{ vars.RELEASE_SIGNING_WIF_PROVIDER }}
+          service_account: ${{ vars.RELEASE_SIGNING_SERVICE_ACCOUNT }}
+
+      - name: Sign SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KMS_KEY: ${{ vars.RELEASE_SIGNING_KMS_KEY }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS --dir "$RUNNER_TEMP/sign"
+          python3 .github/scripts/minisign_kms.py "$RUNNER_TEMP/sign/SHA256SUMS" "$GITHUB_REF_NAME" \
+            release-keys/primary.pub > "$RUNNER_TEMP/sign/SHA256SUMS.minisig"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "$RUNNER_TEMP/sign/SHA256SUMS.minisig"
