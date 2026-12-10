@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.8.0] - 2026-12-09
+
 ### Added
 - The plugin can give your agent the actual CLI's read-only checks as MCP tools: `impl_check`, `plan_check`, `rules_list`, `adr_list` and `stats`, served by `actual mcp`. None of them writes. It's off by default; turn on the `mcpServer` row under `/plugin`, or set `ACTUAL_MCP=on`. It needs a CLI with `actual mcp`. See [MCP server](https://docs.actual.ai/plugin/mcp)
 
