@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.7] - 2026-12-10
+
+### Changed
+- The actual, adr-draft and adr-bootstrap skills describe `actual adr create --all` as Actual CLI 0.20.0 runs it: each file marked accepted is published at once and renamed to the decision's names, also when your agent runs it, and a file whose scope or publish step failed is sent again on the next run. Before asking whether to run it, the agent now names which of the files are marked accepted and will govern in Actual AI at once. The skills no longer mention `--json`'s `merged` and `waits_for_merge`, which that release removes. See [Send every decision file to Actual AI](https://docs.actual.ai/guides/write-and-draft-decisions#send-every-decision-file-to-actual-ai)
+
 ## [3.7.6] - 2026-12-09
 
 ### Fixed
