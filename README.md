@@ -152,7 +152,7 @@ Some good ways in:
 - **Fix a hook or add a test.** The hooks are plain shell, and the tests replay recorded hook payloads from `hooks/tests/fixtures/`, so a payload that reproduces a bug is a useful contribution on its own.
 - **Improve a skill.** The skills are Markdown. If one gave your agent a wrong step, or missed a case, change the text.
 
-To work on it, clone the repository and run the tests. Neither command needs the network or an installed actual CLI:
+To work on it, clone the repository and run the tests. The first needs bash and jq; neither needs the network or an installed actual CLI:
 
 ```bash
 bash hooks/tests/run.sh
