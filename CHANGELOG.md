@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.7] - 2026-12-10
+
 ### Changed
 - Signed out, when files in another format appear under `docs/adr/` and other decisions already govern, the agent now offers once to convert them with adr-bootstrap and starts it only on your yes. Before, the offer came only while no decision governed the repository, and later files were only listed. Signed in, the list is still passed on with no offer. See [Hooks](https://docs.actual.ai/plugin/hooks)
 
