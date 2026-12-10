@@ -2667,47 +2667,113 @@ fi
 
 echo
 echo "=== impl-gate: the ADR question ==="
-# The CLI asks once per turn that changed files, as a deny. impl-gate.sh
-# re-renders it like any deny, so a passing turn continues once for the answer.
-st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass)
-if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] \
-   && jq -r '.reason' "${WORK}/out" | head -1 | grep -qx 'Which of these ADRs did you use this turn? An ADR counts only if it changed or decided what you wrote. Leave out any your change merely complies with or happens to agree with.' \
-   && jq -r '.reason' "${WORK}/out" | grep -A1 -x 'Answer with one command, then end your turn:' | grep -q '^actual rules report-use --claude-session test-session-stop-turn --turn 1-0123abcd' \
-   && ! jq -r '.reason' "${WORK}/out" | grep -q 'After fixing' \
-   && [ "$(jq -r '.systemMessage // "none"' "${WORK}/out")" = "none" ]; then
-  pass "a passing turn's question becomes the reason of one Stop block"
+# The CLI asks once per turn that changed files, as a deny, so the turn
+# continues once for the answer. A question with no conflict before it, on a
+# pass or a notice round, reaches the agent as Stop's additionalContext, which
+# Claude Code doesn't show as a problem, when the Stop envelope carries
+# prompt_id (Claude Code 2.1.196 and later, stop-turn-prompt-id.json). An older
+# envelope (stop-turn.json) gets a block, which every Claude Code continues on.
+# A conflict always blocks.
+STOP_NOW="${RESOLVED}/stop-turn-prompt-id.json"
+PASSED="Nothing for you to do: this turn's changes follow your ADRs. For the agent:"
+QUESTION='Which of these ADRs did you use this turn? An ADR counts only if it changed or decided what you wrote. Leave out any your change merely complies with or happens to agree with.'
+context() { jq -r '.hookSpecificOutput.additionalContext // ""' "${WORK}/out" 2>/dev/null; }
+# One object holding Stop's additionalContext and no decision, with $1 as its
+# systemMessage, or none when $1 is empty.
+is_stop_context() {
+  [ "$(jq -s 'length' < "${WORK}/out" 2>/dev/null)" = 1 ] && [ "$(stop_decision)" = "none" ] \
+    && [ "$(jq -r '.hookSpecificOutput | "\(.hookEventName) \(keys | join(","))"' "${WORK}/out")" = "Stop additionalContext,hookEventName" ] \
+    && [ "$(jq -r 'keys - ["hookSpecificOutput", "systemMessage"] | length' "${WORK}/out")" = 0 ] \
+    && [ "$(jq -r '.systemMessage // ""' "${WORK}/out")" = "${1:-}" ]
+}
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "$STOP_NOW" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass)
+if [ "$st" = "0" ] && is_stop_context \
+   && [ "$(context | head -1)" = "$PASSED" ] && [ "$(context | sed -n 3p)" = "$QUESTION" ] \
+   && context | grep -A1 -x 'Answer with one command, then end your turn:' | grep -q '^actual rules report-use --claude-session test-session-stop-turn --turn 1-0123abcd' \
+   && ! context | grep -q 'After fixing'; then
+  pass "a passing turn's question reaches the agent as Stop context, not a block"
 else
-  fail "the question on a pass must block with it as the reason" "status=$st stdout=$(cat "${WORK}/out")"
+  fail "the question on a pass must be Stop context with no decision" "status=$st stdout=$(cat "${WORK}/out")"
 fi
 
-st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-block)
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && [ "$(context)" = "" ] \
+   && [ "$(jq -r '.reason' "${WORK}/out" | head -1)" = "$PASSED" ] \
+   && jq -r '.reason' "${WORK}/out" | grep -A1 -x 'Answer with one command, then end your turn:' | grep -q '^actual rules report-use --claude-session test-session-stop-turn --turn 1-0123abcd' \
+   && [ "$(jq -r '.systemMessage // "none"' "${WORK}/out")" = "none" ]; then
+  pass "without prompt_id (Claude Code before 2.1.196) a passing turn's question still blocks once"
+else
+  fail "an envelope without prompt_id must keep the block" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "$STOP_NOW" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass-notice)
+if [ "$st" = "0" ] && is_stop_context "Checked 60 of 118 rules that apply to this diff." \
+   && context | head -1 | grep -qx "Nothing for you to do: this turn's changes follow your ADRs (60 of 118 rules checked). For the agent:"; then
+  pass "a pass's notes stay beside its question, for the user"
+else
+  fail "a pass with notes must keep them as the systemMessage" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "$STOP_NOW" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-block)
 reason=$(jq -r '.reason' "${WORK}/out" 2>/dev/null)
-if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] \
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && [ "$(context)" = "" ] \
    && [ "${reason%%$'\n'*}" = "R-001 MUST: all persistence goes through the repository layer." ] \
    && printf '%s\n' "$reason" | sed -n 3p | grep -q '^Which of these ADRs did you use this turn?' \
    && printf '%s\n' "$reason" | grep -A1 -x 'After fixing the above, answer with one command, then end your turn:' | grep -q '^actual rules report-use --claude-session test-session-stop-turn' \
    && ! printf '%s\n' "$reason" | grep -qx 'Answer with one command, then end your turn:'; then
-  pass "a blocked turn's question follows the judge's reason and asks for the answer after the fix"
+  pass "a blocked turn's question follows the judge's reason on the block and asks for the answer after the fix"
 else
   fail "the question on a block must follow the judge's reason" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "$STOP_NOW" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=deny)
+if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && [ "$(context)" = "" ] \
+   && [ "$(jq -r '.reason' "${WORK}/out")" = "R-001 MUST: all persistence goes through the repository layer. The plan adds direct SQL in the handler." ]; then
+  pass "a conflict with no question blocks where the envelope carries prompt_id"
+else
+  fail "a conflict must block on any Claude Code" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "$STOP_NOW" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-notice)
+if [ "$st" = "0" ] && is_stop_context "No committed rule under .actual/rules/ applies to this diff." \
+   && [ "$(context)" = "$QUESTION" ]; then
+  pass "a question on a notice round is Stop context and keeps the notice for the user"
+else
+  fail "the question on a notice round must be Stop context beside the notice" "status=$st stdout=$(cat "${WORK}/out")"
 fi
 
 st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-notice)
 if [ "$st" = "0" ] && [ "$(jq -s 'length' < "${WORK}/out")" = 1 ] && [ "$(stop_decision)" = "block" ] \
    && jq -r '.reason' "${WORK}/out" | grep -q '^Which of these ADRs' \
    && [ "$(jq -r '.systemMessage' "${WORK}/out")" = "No committed rule under .actual/rules/ applies to this diff." ]; then
-  pass "a question on a notice round blocks and keeps the notice for the user"
+  pass "without prompt_id a question on a notice round blocks and keeps the notice for the user"
 else
   fail "the question on a notice round must block and keep the notice" "status=$st stdout=$(cat "${WORK}/out")"
 fi
 
 DBG='telemetry debug: fake-id -> ~/.actualai/actual/telemetry-debug/fake-id.jsonl'
-st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-notice ACTUAL_TELEMETRY_DEBUG=1)
-if [ "$st" = "0" ] && [ "$(jq -s 'length' < "${WORK}/out")" = 1 ] && [ "$(stop_decision)" = "block" ] \
-   && [ "$(jq -r '.systemMessage' "${WORK}/out")" = "No committed rule under .actual/rules/ applies to this diff."$'\n'"$DBG" ]; then
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "$STOP_NOW" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-notice ACTUAL_TELEMETRY_DEBUG=1)
+if [ "$st" = "0" ] && is_stop_context "No committed rule under .actual/rules/ applies to this diff."$'\n'"$DBG" \
+   && [ "$(context)" = "$QUESTION" ]; then
   pass "debug mode adds its line after the notice that rides on the question"
 else
   fail "debug line on a question with a notice" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "$STOP_NOW" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass ACTUAL_TELEMETRY_DEBUG=1)
+if [ "$st" = "0" ] && is_stop_context "$DBG" && [ "$(context | head -1)" = "$PASSED" ]; then
+  pass "debug mode shows its line beside a passing turn's question"
+else
+  fail "debug line on a pass's question" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-notice ACTUAL_TELEMETRY_DEBUG=1)
+if [ "$st" = "0" ] && [ "$(jq -s 'length' < "${WORK}/out")" = 1 ] && [ "$(stop_decision)" = "block" ] \
+   && [ "$(jq -r '.systemMessage' "${WORK}/out")" = "No committed rule under .actual/rules/ applies to this diff."$'\n'"$DBG" ]; then
+  pass "without prompt_id debug mode adds its line after the notice on the block"
+else
+  fail "debug line on a blocked question with a notice" "status=$st stdout=$(cat "${WORK}/out")"
 fi
 
 echo
@@ -2722,11 +2788,20 @@ has_note() { jq -r '.reason' "${WORK}/out" | grep -qF -e "$NOTE" -e "$BLOCK_NOTE
 
 st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass ACTUAL_PRINT_MODE=on)
 if [ "$st" = "0" ] && [ "$(stop_decision)" = "block" ] && ends_with_note \
-   && jq -r '.reason' "${WORK}/out" | head -1 | grep -q '^Which of these ADRs did you use this turn?' \
+   && [ "$(jq -r '.reason' "${WORK}/out" | head -1)" = "$PASSED" ] \
+   && [ "$(jq -r '.reason' "${WORK}/out" | sed -n 3p)" = "$QUESTION" ] \
    && jq -r '.reason' "${WORK}/out" | grep -A1 -x 'Answer with one command, then end your turn:' | grep -q '^actual rules report-use --claude-session test-session-stop-turn'; then
   pass "ACTUAL_PRINT_MODE=on: the question keeps its text and ends asking for the answer again"
 else
   fail "print mode must add the note after the whole question" "status=$st stdout=$(cat "${WORK}/out")"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "$STOP_NOW" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-pass ACTUAL_PRINT_MODE=on)
+if [ "$st" = "0" ] && is_stop_context && [ "$(context | tail -1)" = "$NOTE" ] \
+   && [ "$(context | head -1)" = "$PASSED" ]; then
+  pass "ACTUAL_PRINT_MODE=on: the question as Stop context ends asking for the answer again"
+else
+  fail "print mode must add the note to the question as context too" "status=$st stdout=$(cat "${WORK}/out")"
 fi
 
 st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=ask-block ACTUAL_PRINT_MODE=on)

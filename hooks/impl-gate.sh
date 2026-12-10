@@ -33,11 +33,14 @@
 #
 # Once per turn that changed files, the CLI also asks the agent which of the
 # session's ADRs it used. The question arrives as a deny: after the judge's
-# reason on a block, or as the whole reason on a pass, which in Stop's contract
-# means "continue once" so the agent can answer with `actual rules report-use`
-# (allowed without a prompt by report-use-allow.sh). A round that would
-# otherwise have shown a notice carries it as a systemMessage beside the deny,
-# and render_stop_verdict keeps it.
+# reason on a block, or after a line saying the user has nothing to do on a
+# pass. Either way the turn continues once so the agent can answer with
+# `actual rules report-use` (allowed without a prompt by report-use-allow.sh).
+# A question with no conflict before it continues as Stop's additionalContext
+# where Claude Code takes it, so a passing turn isn't shown as a problem, and
+# as a block elsewhere. A round that would otherwise have shown a notice
+# carries it as a systemMessage beside the deny, and render_stop_verdict keeps
+# it.
 #
 # Fail-open contract, identical to plan-gate.sh: no committed rules -> silent
 # no-op; any unexpected condition -> let the turn end normally. Only an
@@ -119,7 +122,7 @@ case "$status" in
     if is_codex_host; then
       forward_codex_reply "$verdict" "block block-notice notice stop"
     else
-      render_stop_verdict "$verdict"
+      render_stop_verdict "$verdict" "$payload"
     fi
     exit 0
     ;;

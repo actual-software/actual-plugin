@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A turn whose changes follow your ADRs no longer ends with "Stop hook reported a problem". The end-of-turn question about which ADRs your agent used now reaches it as feedback, which Claude Code shows as "Stop hook says". Before, it arrived as a block, which Claude Code reports as a problem even though the message said there was nothing for you to do. A turn that breaks a rule still reports a problem, as before. On Claude Code before 2.1.196 the question still arrives as a block. See [Hooks](https://docs.actual.ai/plugin/hooks#claude-code)
+
 ## [3.7.9] - 2026-12-11
 
 ### Changed
