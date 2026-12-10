@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The plugin can give your agent the actual CLI's read-only checks as MCP tools: `impl_check`, `plan_check`, `rules_list`, `adr_list` and `stats`, served by `actual mcp`. None of them writes. It's off by default; turn on the `mcpServer` row under `/plugin`, or set `ACTUAL_MCP=on`. It needs a CLI with `actual mcp`. See [MCP server](https://docs.actual.ai/plugin/mcp)
+
+### Changed
+- The plugin no longer approves `actual rules report-use` for your agent unless you turn that on. After a turn that changed files, the agent reports which ADRs it used with that command, and the plugin used to answer Claude Code's or Codex's permission check for it, past your own permission settings. Now the command goes through your settings like any other: approve it, add it to your allow list, or turn on the `reportUseAllow` row under `/plugin` (or set `ACTUAL_REPORT_USE_ALLOW=on`) to have the plugin approve it as before. (#158) See [Settings](https://docs.actual.ai/plugin/settings)
+- The plugin no longer runs `actual update --auto` when a session starts unless you turn that on. That update upgrades the CLI and the plugin with nobody asked, and the plugin release it installs isn't signed yet. Turn on the `autoUpdate` row under `/plugin`, or set `ACTUAL_AUTO_UPDATE=on`, to update at each session start as before; otherwise run `actual update` yourself. (#159) See [Settings](https://docs.actual.ai/plugin/settings)
+
 ## [3.7.6] - 2026-12-09
 
 ### Fixed

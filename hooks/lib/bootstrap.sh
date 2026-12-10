@@ -1972,6 +1972,39 @@ unattended_on() {
   [ "${CLAUDE_PLUGIN_OPTION_UNATTENDED:-}" = "true" ]
 }
 
+# switch_on for a switch that is off unless someone turns it on: $1 is the
+# variable's value, which wins in both directions, and $2 the /plugin row's,
+# which turns it on only when saved as "true". An unset switch is off, where
+# switch_on's is on.
+opt_in_on() {
+  case "$1" in
+    on) return 0 ;;
+    off) return 1 ;;
+  esac
+  [ "$2" = "true" ]
+}
+
+# True when report-use-allow.sh may answer the permission check for
+# `actual rules report-use` on the user's behalf: ACTUAL_REPORT_USE_ALLOW=on,
+# or the `reportUseAllow` row. Off by default, so the command goes through the
+# user's own permission settings like any other.
+report_use_allow_on() {
+  opt_in_on "${ACTUAL_REPORT_USE_ALLOW:-}" "${CLAUDE_PLUGIN_OPTION_REPORTUSEALLOW:-}"
+}
+
+# True when preflight.sh may run `actual update --auto` at session start, which
+# upgrades the CLI and the plugin with nobody asked: ACTUAL_AUTO_UPDATE=on, or
+# the `autoUpdate` row. Off by default.
+auto_update_on() {
+  opt_in_on "${ACTUAL_AUTO_UPDATE:-}" "${CLAUDE_PLUGIN_OPTION_AUTOUPDATE:-}"
+}
+
+# True when mcp-server.sh starts `actual mcp`: ACTUAL_MCP=on, or the
+# `mcpServer` row. Off by default.
+mcp_server_on() {
+  opt_in_on "${ACTUAL_MCP:-}" "${CLAUDE_PLUGIN_OPTION_MCPSERVER:-}"
+}
+
 # Print the raw JSON text of member $2's value in the JSON object $1, and fail
 # when $1 is not an object or has no such member at its top level. Like
 # extract_json_string_field, a quote-aware byte scan rather than a parse: it

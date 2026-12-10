@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # preflight.sh - SessionStart hook: CLI bootstrap preflight.
 #
-# When a session starts, in any repository, the CLI first brings itself and
-# this plugin up to date (`actual update --auto --agent <host> --budget 20`),
-# so the session runs on the latest of both. The CLI does nothing when it is
+# When a session starts, in any repository, and the user turned automatic
+# updates on (ACTUAL_AUTO_UPDATE=on or the `autoUpdate` row under /plugin; off
+# by default), the CLI first brings itself and this plugin up to date
+# (`actual update --auto --agent <host> --budget 20`), so the session runs on
+# the latest of both. The CLI does nothing when it is
 # current, offline, under CI, root, or inside one of its own subprocesses, and
 # returns within its budget either way; the watchdog below stops one that
 # does not (UPDATE_CALL_TIMEOUT), inside the hook's 30-second timeout. A CLI without the subcommand
@@ -49,7 +51,9 @@ if hooks_off; then
 fi
 
 # Before the refresh and the version check below, so both see the updated CLI.
-if have_actual && is_session_startup "$envelope"; then
+# Only when the user turned it on (auto_update_on): an update installs a new
+# CLI and new hook scripts with nobody asked.
+if auto_update_on && have_actual && is_session_startup "$envelope"; then
   host=claude
   is_codex_host && host=codex
   # A CLI too old for this plugin upgrades now rather than when its day-old

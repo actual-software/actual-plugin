@@ -92,6 +92,24 @@
       "title": "Governance: approve plans for an unattended agent",
       "default": false,
       "description": "Answer Claude Code's plan dialog for the agent, so a session nobody is watching never waits on it. The plan check still runs first: a conflicting plan is denied and revised, and only a plan it passes (or could not check) is approved; with the plan check switched off, every plan is. Also turns off the denial dialog, whatever the row above says, and keeps the agent's answer as its last message after a turn that changed files, as in claude -p (ACTUAL_PRINT_MODE=off stops that). Approves in any repository while on. ACTUAL_UNATTENDED=on or =off wins over this setting."
+    },
+    "reportUseAllow": {
+      "type": "boolean",
+      "title": "Governance: approve the ADR-use report for the agent",
+      "default": false,
+      "description": "After a turn that changed files the agent reports which ADRs it used by running actual rules report-use. On, the plugin approves exactly that command for the agent, scoped to this session and repository, so it never asks. Off, it goes through your own permission settings like any other command: approve it, or add it to your allow list. ACTUAL_REPORT_USE_ALLOW=on or =off wins over this setting."
+    },
+    "autoUpdate": {
+      "type": "boolean",
+      "title": "Update the CLI and the plugin at session start",
+      "default": false,
+      "description": "At each session start, run actual update --auto, which upgrades the actual CLI and this plugin with nobody asked. The CLI checks its own release's signature; the plugin update it carries is not yet signed. Off, run actual update yourself. ACTUAL_AUTO_UPDATE=on or =off wins over this setting."
+    },
+    "mcpServer": {
+      "type": "boolean",
+      "title": "MCP server: the read-only checks as tools",
+      "default": false,
+      "description": "Start actual mcp, which gives the agent the CLI's read-only checks as MCP tools: impl_check, plan_check, rules_list, adr_list and stats. None of them writes. Needs a CLI with actual mcp. Takes effect when Claude Code next starts the plugin's servers. ACTUAL_MCP=on or =off wins over this setting."
     }
   }
 }

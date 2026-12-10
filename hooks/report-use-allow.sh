@@ -22,6 +22,12 @@
 # committed rules, since a repository without them is never asked. Anything
 # else gets no decision.
 #
+# It answers only when the user turned it on, with ACTUAL_REPORT_USE_ALLOW=on
+# or the `reportUseAllow` row under /plugin (see report_use_allow_on). Off, the
+# command goes through Claude Code's or Codex's permission flow like any other,
+# so in a default-mode session the user approves it, or adds it to their own
+# allow list.
+#
 # It runs on every Bash call, so a payload that cannot hold the command, or one
 # too large for it, is turned away before any per-character work.
 #
@@ -187,6 +193,13 @@ allow_report_use() {
   fi
   printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"Actual: the agent is recording which ADRs shaped this turn (actual rules report-use)."}}'
 }
+
+# Answering a permission check for the user goes past what they chose in their
+# own permission settings, so it waits for them to turn it on. The refresh
+# above runs either way, as it does on every tool call.
+if ! report_use_allow_on; then
+  exit 0
+fi
 
 allow_report_use "$payload"
 exit 0
