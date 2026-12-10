@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Tests for skills/adr-eval/scripts/adr_eval.py.
+
+The counting rule and the verdict, the scratch copies, each arm's environment
+and command, and a whole pair run end to end with a stand-in `claude`. No
+network and no real Claude Code or Actual CLI.
+
+Usage: python3 -B hooks/tests/adr_eval_test.py
+"""
+
+import ast
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "skills" / "adr-eval" / "scripts" / "adr_eval.py"
+_spec = importlib.util.spec_from_file_location("adr_eval", SCRIPT)
+ae = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ae)
+
+
+def assistant(message_id, blocks, usage=None, parent=None):
+    message = {"id": message_id, "content": blocks}
+    if usage is not None:
+        message["usage"] = usage
+    return {"type": "assistant", "message": message, "parent_tool_use_id": parent}
+
+
+def user(blocks, parent=None):
+    return {"type": "user", "message": {"content": blocks}, "parent_tool_use_id": parent}
+
+
+def usage(inp=0, out=0, read=0, write=0, split=None):
+    u = {"input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": read,
+         "cache_creation_input_tokens": write}
+    if split is not None:
+        u["cache_creation"] = {"ephemeral_5m_input_tokens": split[0], "ephemeral_1h_input_tokens": split[1]}
+    return u
+
+
+def result(**fields):
+    row = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1000, "total_cost_usd": 0.5}
+    row.update(fields)
+    return row
+
+
+TEXT = {"type": "text", "text": "working"}
+TOOL = {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "a.py"}}
+TOOL_RESULT = {"type": "tool_result", "tool_use_id": "t1", "content": "x = 1"}
+
+
+class Counting(unittest.TestCase):
+    """Turns and tokens the way the demo bakeoff counted them."""
+
+    def test_lines_of_one_message_are_one_turn_with_the_last_usage(self):
+        m = ae.stream_metrics([assistant("m1", [TEXT], usage(1, 1)), assistant("m1", [TOOL], usage(1, 5, 10, 2)),
+                               result()])
+        self.assertEqual(m["turns"], 1)
+        self.assertEqual(m["tokens"], 18)
+
+    def test_a_user_line_ends_the_turn_and_is_a_turn(self):
+        m = ae.stream_metrics([assistant("m1", [TOOL], usage(2, 2)), user([TOOL_RESULT]),
+                               assistant("m2", [TEXT], usage(3, 3)), result()])
+        self.assertEqual(m["turns"], 3)
+        self.assertEqual(m["tokens"], 10)
+
+    def test_a_message_split_by_a_tool_result_counts_each_piece(self):
+        lines = [assistant("m1", [TOOL], usage(10)), user([TOOL_RESULT]), assistant("m1", [TEXT], usage(10))]
+        m = ae.stream_metrics(lines + [result()])
+        self.assertEqual((m["turns"], m["tokens"]), (3, 20))
+
+    def test_cache_writes_take_the_ephemeral_split_first(self):
+        self.assertEqual(ae.usage_tokens(usage(write=100, split=(3, 4))), 7)
+        self.assertEqual(ae.usage_tokens(usage(write=100, split=(0, 0))), 100)
+        self.assertEqual(ae.usage_tokens(None), 0)
+
+    def test_subagent_messages_count(self):
+        lines = [assistant("m1", [TOOL], usage(1)), user([{"type": "text", "text": "subagent prompt"}], parent="t1"),
+                 assistant("s1", [TEXT], usage(4), parent="t1"), user([TOOL_RESULT]), result()]
+        self.assertEqual(ae.stream_metrics(lines)["turns"], 4)
+
+    def test_hook_and_rate_limit_events_are_not_turns(self):
+        lines = [{"type": "system", "subtype": "init", "model": "m-1", "claude_code_version": "9.9.9"},
+                 {"type": "system", "subtype": "hook_started"}, {"type": "rate_limit_event"},
+                 assistant("m1", [TEXT], usage(1, 1)), {"type": "system", "subtype": "hook_response"}, result()]
+        m = ae.stream_metrics(lines)
+        self.assertEqual((m["turns"], m["model"], m["claude_code_version"]), (1, "m-1", "9.9.9"))
+
+    def test_the_result_gives_time_cost_and_how_it_ended(self):
+        m = ae.stream_metrics([assistant("m1", [TEXT], usage(1)),
+                               result(subtype="error_max_budget_usd", is_error=True, duration_ms=5,
+                                      total_cost_usd=7.6)])
+        self.assertEqual((m["time_ms"], m["cost_usd"], m["is_error"]), (5, 7.6, True))
+        self.assertFalse(ae.stream_metrics([assistant("m1", [TEXT])])["finished"])
+
+
+def summary(label, tokens, turns, tangents=None, complete=True, rows=None):
+    return {"label": label, "complete": complete, "tokens": tokens, "turns": turns, "time_ms": 1000,
+            "tangents": tangents, "cost_usd": 1.0, "rows": rows or []}
+
+
+PLAN = {"arm_budget_usd": 7.5, "time_limit_min": 40}
+
+
+class Verdict(unittest.TestCase):
+    """The bakeoff's win rule: fewer tokens and fewer turns, with no more tangents."""
+
+    def test_an_arm_with_fewer_tokens_and_turns_did_better(self):
+        v = ae.verdict(summary("A", 402118, 31), summary("B", 633904, 52), PLAN)
+        self.assertEqual((v["winner"], v["headline"]), ("A", "Arm A did better"))
+        self.assertIn("Tangents aren't counted yet", v["line"])
+        self.assertEqual(ae.verdict(summary("A", 9, 9), summary("B", 5, 5), PLAN)["winner"], "B")
+
+    def test_mixed_results_read_no_clear_difference(self):
+        v = ae.verdict(summary("A", 512330, 35), summary("B", 582016, 33), PLAN)
+        self.assertEqual(v["headline"], "No clear difference")
+        self.assertEqual(v["line"], "arm A used fewer tokens (−12%) but more turns (+6%)")
+
+    def test_a_change_under_half_a_percent_is_no_change(self):
+        v = ae.verdict(summary("A", 1000, 9), summary("B", 1004, 10), PLAN)
+        self.assertEqual(v["headline"], "No clear difference")
+        self.assertTrue(v["line"].endswith("to the nearest percent"))
+        self.assertEqual(ae.pct(1025, 1000), 2)  # Python rounds half to even
+
+    def test_more_tangents_cancel_a_win(self):
+        v = ae.verdict(summary("A", 100, 10, tangents=3), summary("B", 200, 20, tangents=1), PLAN)
+        self.assertEqual(v["headline"], "No clear difference")
+        self.assertIn("more tangents (3 against 1)", v["line"])
+        v = ae.verdict(summary("A", 100, 10, tangents=1), summary("B", 200, 20, tangents=1), PLAN)
+        self.assertEqual(v["line"], "fewer tokens and fewer turns, with no more tangents")
+
+    def test_an_unfinished_arm_gets_no_verdict(self):
+        row = {"state": "finished", "finished": True, "is_error": True, "result_subtype": "error_max_budget_usd"}
+        v = ae.verdict(summary("A", 1, 1), summary("B", None, None, complete=False, rows=[row]), PLAN)
+        self.assertEqual(v["headline"], "No verdict")
+        self.assertIn("arm B reached its $7.50 budget", v["line"])
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd, env=env,
+                          check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def make_repo(base: Path) -> Path:
+    repo = base / "shop"
+    for rel, text in {"src/app.py": "x = 1\n", "docs/adr/0001-db.md": "# Use the repository layer\n",
+                      ".actual/rules/db.md": "---\nname: db\n---\n", "pkg/.actual/rules/ui.md": "---\nname: ui\n---\n",
+                      "CLAUDE.md": "Run make test.\n", ".claude/settings.json": "{}\n"}.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    git(repo.parent, "init", "-q", str(repo))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    return repo
+
+
+class Copies(unittest.TestCase):
+    def test_a_copy_holds_the_commit_without_adr_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(Path(tmp))
+            (repo / "src" / "app.py").write_text("x = 2\n")  # uncommitted, so not copied
+            gitconfig = Path(tmp) / "gitconfig"
+            gitconfig.write_text("[user]\n\tname = Eval arm\n\temail = eval-arm@localhost\n")
+            copy = Path(tmp) / "arm" / "shop"
+            head = git(repo, "rev-parse", "HEAD").strip()
+            made = ae.make_copy(repo, head, copy, ae.copy_git_env(str(gitconfig)))
+            self.assertEqual(made["removed"], {"docs/adr": 1, ".actual/rules": 1, "pkg/.actual/rules": 1})
+            self.assertFalse((copy / "docs" / "adr").exists())
+            self.assertFalse((copy / ".actual" / "rules").exists())
+            self.assertEqual((copy / "src" / "app.py").read_text(), "x = 1\n")
+            self.assertTrue((copy / "CLAUDE.md").is_file())
+            self.assertEqual(git(copy, "rev-list", "--count", "HEAD").strip(), "1")
+            self.assertEqual(git(copy, "status", "--porcelain"), "")
+            settings = json.loads((copy / ".claude" / "settings.local.json").read_text())
+            self.assertIs(settings["enabledPlugins"]["actual@actual-ai"], False)
+            self.assertTrue(any(p.endswith("CLAUDE.md") for p in settings["claudeMdExcludes"]))
+
+    def test_an_arm_folder_needs_rule_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(Path(tmp))
+            arm = ae.resolve_arm("A", "repo", repo)
+            self.assertEqual((arm["kind"], arm["count"], arm["display"]), ("rules", 1, ".actual/rules"))
+            self.assertEqual(ae.resolve_arm("B", "none", repo)["kind"], "none")
+            with self.assertRaises(ae.EvalError):
+                ae.resolve_arm("B", "docs/missing", repo)
+
+
+class Arms(unittest.TestCase):
+    PATHS = {"copy": "/s/a1/shop", "actual_config": "/s/a1/actual", "hook_cache": "/s/a1/cache",
+             "gitconfig": "/s/a1/gitconfig", "rules": "/s/a1/rules"}
+    # Made-up values only: an arm's environment is checked by name.
+    BASE = {"PATH": "/bin", "HOME": "/home/u", "USER": "u", "LC_ALL": "C", "ANTHROPIC_API_KEY": "made-up",
+            "AWS_REGION": "made-up", "ACTUAL_TOKEN": "made-up", "ACTUAL_UNATTENDED": "off", "GH_TOKEN": "made-up",
+            "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "made-up", "ACTUAL_CONFIG": "/home/u/cfg.yaml"}
+
+    def test_an_arm_with_adrs_gets_the_rules_folder_and_a_signed_out_cli(self):
+        env = ae.arm_env(self.BASE, {"kind": "rules"}, self.PATHS)
+        for name in ("ACTUAL_TOKEN", "ACTUAL_CONFIG", "GH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"):
+            self.assertFalse(name in env, name)
+        for name in ("PATH", "HOME", "LC_ALL", "ANTHROPIC_API_KEY", "AWS_REGION"):
+            self.assertTrue(name in env, name)
+        self.assertEqual((env["ACTUAL_HOOKS"], env["ACTUAL_RULES_DIR"]), ("on", "/s/a1/rules"))
+        self.assertEqual(env["ACTUAL_CONFIG_DIR"], "/s/a1/actual")
+        self.assertEqual((env["ACTUAL_ADR_REFRESH"], env["ACTUAL_NO_TELEMETRY"], env["ACTUAL_NO_UPDATE_CHECK"]),
+                         ("off", "1", "1"))
+        self.assertEqual((env["ACTUAL_UNATTENDED"], env["GIT_CONFIG_GLOBAL"]), ("on", "/s/a1/gitconfig"))
+
+    def test_an_arm_with_no_adrs_turns_the_hooks_off(self):
+        env = ae.arm_env(self.BASE, {"kind": "none"}, self.PATHS)
+        self.assertEqual(env["ACTUAL_HOOKS"], "off")
+        self.assertFalse("ACTUAL_RULES_DIR" in env, "ACTUAL_RULES_DIR")
+
+    def test_the_command_loads_the_plugin_and_keeps_user_settings_out(self):
+        plan = {"arm_budget_usd": 7.5, "plugin": {"root": "/p"}, "model": "m-1"}
+        cmd = ae.arm_command("/bin/claude", plan, self.PATHS, "sid")
+        joined = " ".join(cmd)
+        for part in ("-p --output-format stream-json --verbose", "--permission-mode bypassPermissions",
+                     "--setting-sources project,local", "--strict-mcp-config",
+                     "--disallowedTools WebFetch WebSearch Skill", "--max-budget-usd 7.5", "--plugin-dir /p",
+                     "--session-id sid", "--model m-1"):
+            self.assertIn(part, joined)
+
+
+STUB_CLAUDE = textwrap.dedent('''\
+    #!{python}
+    import json, os, sys
+    if "--version" in sys.argv:
+        print("2.1.999 (Claude Code)")
+        sys.exit(0)
+    prompt = sys.stdin.read()
+    here = os.path.dirname(os.path.abspath(__file__))
+    rules = os.environ.get("ACTUAL_RULES_DIR")
+    with open(os.path.join(here, "calls.jsonl"), "a") as log:
+        log.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": prompt,
+                              "hooks": os.environ.get("ACTUAL_HOOKS"),
+                              "rules": sorted(os.listdir(rules)) if rules else None,
+                              "copy_has_rules": os.path.isdir(".actual/rules"),
+                              "token": "ACTUAL_TOKEN" in os.environ}}) + "\\n")
+    open("done.txt", "w").write("done\\n")
+    n = 2 if os.environ.get("ACTUAL_HOOKS") == "on" else 4
+    u = {{"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20}}
+    print(json.dumps({{"type": "system", "subtype": "init", "model": "stub-model", "claude_code_version": "2.1.999"}}))
+    for i in range(n):
+        print(json.dumps({{"type": "assistant", "message": {{"id": "m%d" % i, "content": [], "usage": u}}}}))
+        print(json.dumps({{"type": "user", "message": {{"content": [{{"type": "tool_result"}}]}}}}))
+    print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
+                      "duration_ms": 1000 * n, "total_cost_usd": 0.25 * n}}))
+''')
+
+
+class PairRun(unittest.TestCase):
+    """start, wait and report on a real copy, with a stand-in claude."""
+
+    def test_a_pair_runs_end_to_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            repo = make_repo(tmp)
+            stubs = tmp / "bin"
+            stubs.mkdir()
+            (stubs / "claude").write_text(STUB_CLAUDE.format(python=sys.executable))
+            (stubs / "actual").write_text("#!/bin/sh\necho 'actual 0.21.0'\n")
+            for name in ("claude", "actual"):
+                (stubs / name).chmod(0o755)
+            home = tmp / "home"
+            home.mkdir()
+            task = tmp / "task.txt"
+            task.write_text("Add a health check endpoint.\n")
+            env = {"PATH": f"{stubs}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(home), "LANG": "C.UTF-8",
+                   "ACTUAL_TOKEN": "made-up"}
+
+            def call(*args):
+                proc = subprocess.run([sys.executable, "-B", str(SCRIPT), *args], cwd=repo, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
+                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+                return proc.stdout
+
+            plan = call("plan", "--a", "repo", "--b", "none", "--task-file", str(task))
+            self.assertIn("about $12 on your own model account, stopped at $15", plan)
+            started = json.loads(call("start", "--a", "repo", "--b", "none", "--task-file", str(task), "--slug", "t"))
+            run_dir = Path(started["run_dir"])
+            self.assertTrue(started["display"].startswith(".actual/evals/"))
+            self.assertEqual((repo / ".actual" / "evals" / ".gitignore").read_text().splitlines()[-1], "*")
+            self.assertIn("state: finished", call("wait", str(run_dir), "--seconds", "60"))
+            out = call("report", str(run_dir))
+            self.assertTrue(out.startswith("Arm A did better: fewer tokens and fewer turns."), out)
+            self.assertIn("Cost $1.50 of the $15 stop.", out)
+
+            calls = [json.loads(line) for line in (stubs / "calls.jsonl").read_text().splitlines()]
+            by_hooks = {c["hooks"]: c for c in calls}
+            self.assertEqual(sorted(by_hooks), ["off", "on"])
+            self.assertEqual(by_hooks["on"]["rules"], ["db.md"])
+            self.assertIsNone(by_hooks["off"]["rules"])
+            for c in calls:
+                self.assertEqual(c["prompt"], "Add a health check endpoint.\n")
+                self.assertFalse(c["copy_has_rules"])
+                self.assertFalse(c["token"])
+                self.assertNotEqual(Path(c["cwd"]).resolve(), repo)
+
+            results = json.loads((run_dir / "results.json").read_text())
+            arm_a, arm_b = results["arms"]["A"], results["arms"]["B"]
+            self.assertEqual((arm_a["turns"], arm_a["tokens"], arm_a["time_ms"]), (4, 270, 2000))
+            self.assertEqual((arm_b["turns"], arm_b["tokens"]), (8, 540))
+            self.assertEqual(results["verdict"]["winner"], "A")
+            self.assertEqual(results["files_changed"], {"a1": 1, "b1": 1})
+            report = (run_dir / "report.md").read_text()
+            self.assertIn("| Tokens | 270 | 540 | −50% |", report)
+            self.assertIn("+done", (run_dir / "arms" / "a1" / "diff.patch").read_text())
+            scratch = json.loads((run_dir / "run.json").read_text())["scratch"]
+            self.assertFalse(Path(scratch).exists())
+
+
+class Python39(unittest.TestCase):
+    def test_the_script_parses_as_python_3_9(self):
+        ast.parse(SCRIPT.read_text(), feature_version=(3, 9))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
