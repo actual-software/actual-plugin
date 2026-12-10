@@ -283,6 +283,23 @@ is_stop_hook_active() {
   [ "${s#*\"stop_hook_active\":true}" != "$s" ]
 }
 
+# True when a Stop envelope ($1) comes from a Claude Code that keeps a turn going
+# on Stop's hookSpecificOutput.additionalContext, which 2.1.163 and later read
+# and older builds reject as invalid hook output, dropping its text. No envelope
+# names its version, so this reads prompt_id, which Stop envelopes carry from
+# 2.1.196 (probed on 2.1.195, 2.1.196 and 2.1.330). C locale: the envelope
+# holds the agent's last message, long and in any script; see
+# has_permission_decision.
+stop_takes_context() {
+  local LC_ALL=C
+  local s="$1"
+  s=${s// /}
+  s=${s//$'\n'/}
+  s=${s//$'\t'/}
+  s=${s//$'\r'/}
+  [ "${s#*\"prompt_id\":}" != "$s" ]
+}
+
 # --- CLI detection ---
 
 have_actual() {
@@ -1680,6 +1697,20 @@ emit_stop_block_with_notice_raw() {
   printf '{"decision":"block","reason":"%s","systemMessage":"%s"}\n' "$1" "$2"
 }
 
+# Stop's other way to keep the turn going, for a reason that reports no
+# problem: $1 as hookSpecificOutput.additionalContext, with $2, when set, as the
+# user-facing systemMessage beside it. Claude Code shows a block as "Stop hook
+# reported a problem" (2.1.330; "Stop hook error occurred" on 2.1.287) and this
+# as "Stop hook says". Both are already JSON-string-escaped, as for
+# emit_stop_block_raw. Only for an envelope stop_takes_context accepts.
+emit_stop_context_raw() {
+  if [ -n "${2:-}" ]; then
+    printf '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"%s"},"systemMessage":"%s"}\n' "$1" "$2"
+  else
+    printf '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"%s"}}\n' "$1"
+  fi
+}
+
 # Same shape as emit_stop_block_raw, for a reason this script composed rather
 # than extracted. json_escape runs first so a quote or newline in $1 cannot
 # break the emitted object.
@@ -1856,18 +1887,33 @@ note_last_message() {
   printf '%s' "$reason"
 }
 
+# True when the CLI's deny reason $1 asks only the ADR question, with no
+# conflict before it: a pass, which actual-cli opens with "Nothing for you to
+# do:" (0.19.1 and later), or a round that would otherwise have been a notice,
+# whose reason is the question alone. A conflict's reason opens with the
+# conflict, and the question, when it rides along, comes after it.
+asks_only_adr_question() {
+  case "$1" in
+    'Nothing for you to do:'*|'Which of these ADRs did you use this turn?'*) return 0 ;;
+  esac
+  return 1
+}
+
 # Classify and re-render `actual impl-check --claude-hook`'s PreToolUse-shaped
 # stdout ($1) into Stop's own JSON contract, printing the result (or nothing)
 # to stdout. Mirrors the allowlist plan-gate.sh applies inline to its own
 # verdict -- see that script's comments for the full rationale -- but ends in
-# a re-render instead of a forward. A recognized deny always blocks: the
-# extracted reason when the scan can read it, otherwise a fixed reason. A deny
-# must not degrade to a notice, which would let the turn end. A deny that also
-# carries a top-level systemMessage (the CLI's ADR question asked on a round
-# that would otherwise have shown only a notice) keeps that notice beside the
-# block, so the user still sees it.
+# a re-render instead of a forward. A recognized deny always keeps the turn
+# going: the extracted reason when the scan can read it, otherwise a fixed
+# reason. A deny must not degrade to a notice, which would let the turn end. A
+# deny that also carries a top-level systemMessage (a pass's notes, or the
+# notice of a round that asks the ADR question) keeps it beside the reason, so
+# the user still sees it. A deny that only asks the ADR question
+# (asks_only_adr_question) goes to the agent as context rather than a block
+# when the Stop envelope ($2) shows a Claude Code that takes it
+# (stop_takes_context), so a passing turn isn't reported as a problem.
 render_stop_verdict() {
-  local verdict="$1" trimmed reason message
+  local verdict="$1" payload="${2:-}" trimmed reason message
 
   trimmed=${verdict#"${verdict%%[![:space:]]*}"}
   trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
@@ -1881,9 +1927,13 @@ render_stop_verdict() {
       if [ -n "$reason" ]; then
         reason=$(show_override_command "$reason")
         reason=$(note_last_message "$reason")
-        if has_system_message "$trimmed" \
-           && message=$(extract_json_string_field "$verdict" "systemMessage") \
-           && [ -n "$message" ]; then
+        message=""
+        if has_system_message "$trimmed"; then
+          message=$(extract_json_string_field "$verdict" "systemMessage") || message=""
+        fi
+        if asks_only_adr_question "$reason" && stop_takes_context "$payload"; then
+          emit_stop_context_raw "$reason" "$message"
+        elif [ -n "$message" ]; then
           emit_stop_block_with_notice_raw "$reason" "$message"
         else
           emit_stop_block_raw "$reason"
