@@ -244,7 +244,10 @@ test('revise: the agent reads the denial with the choice and no override command
   const r: any = await exitPlan($)
   expect(r.isError).toBe(true)
   expect(r.text).toContain('DECISION R-AUTH-001 (MUST)')
-  expect(r.text).toContain('The user chose to revise the plan')
+  expect(r.text).toContain('they chose "Fix it", to revise the plan')
+  // What gets the plan fixed after an earlier "build exactly what I asked" (#167).
+  expect(r.text).toContain('replaces any earlier instruction about these rules, such as to build it exactly as asked')
+  expect(r.text).toContain('ask them with AskUserQuestion before you end your turn')
   expect(r.text).not.toContain('/actual:override')
   expect(r.text).not.toContain('check-override')
   expect(w.overrides).toEqual([])
@@ -387,7 +390,10 @@ test('the implementation gate asks why too, and sends the code with --gate impl'
 test('an answer typed under Other reaches the agent as the user\'s words', async ($, on) => {
   const w = world(on, { planDeny: () => denyText(['R-AUTH-001']), blocking: keys('R-AUTH-001'), answers: ['keep apiAuth but skip the header check'] })
   const r: any = await exitPlan($)
-  expect(r.text).toContain('The user answered the override dialog: "keep apiAuth but skip the header check"')
+  expect(r.text).toContain('The user answered the ADR conflict dialog after your last message: they typed "keep apiAuth but skip the header check"')
+  // A typed answer may ask to keep the code, so it isn't told to drop "build it exactly as asked".
+  expect(r.text).toContain('replaces any earlier instruction about these rules.')
+  expect(r.text).not.toContain('build it exactly as asked')
   expect(w.overrides).toEqual([])
 })
 
@@ -481,7 +487,7 @@ for (const [label, name] of [["the CLI's bare-name sentence", NEW_CLI]]) {
     })
     const r: any = await exitPlan($)
     expect(w.asked.length).toBe(1)
-    expect(r.text).toContain('The user chose to revise the plan')
+    expect(r.text).toContain('they chose "Fix it", to revise the plan')
     expect(r.text).not.toContain('override <rule-id>')
   })
 }
@@ -578,7 +584,9 @@ test('the implementation gate: revise keeps the turn going with the choice', asy
     answers: ['Fix it: Claude changes the code to follow your ADRs (Recommended)'],
   })
   const out: any = await $.classic.Stop({ stop_hook_active: false } as any)
-  expect(out.block).toContain('The user chose to revise the changes')
+  expect(out.block).toContain('they chose "Fix it", to change the code')
+  expect(out.block).toContain('replaces any earlier instruction about these rules, such as to build it exactly as asked')
+  expect(out.block).toContain('ask them with AskUserQuestion before you end your turn')
   expect(out.block).not.toContain('/actual:override')
 })
 
@@ -701,7 +709,7 @@ test('overrideOutcome: "all" that recorded the listed keys passes with a note', 
   })
   expect(readAnswer(q, 'Keep my plan: record an exception for this session')).toEqual({ targets: ['all'] })
   // There is no "choose rules" step: that label is just an answer typed under Other.
-  expect(readAnswer(q, 'Choose rules to override').text).toContain('The user answered the override dialog')
+  expect(readAnswer(q, 'Choose rules to override').text).toContain('they typed "Choose rules to override"')
   const failed = overrideOutcome(q, ['R-A'], [JSON.parse(nothing('no rule matching R-A'))])
   expect(failed.text).toContain('Not recorded: no rule matching R-A')
 })

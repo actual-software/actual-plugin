@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Choosing "Fix it" when a check blocks your changes now gets them fixed, even if you told Claude earlier in the session to build it exactly as asked. Before, Claude kept your code as it was and the check blocked it again. If Claude isn't sure you chose "Fix it", it now asks you. Reported by @Shweta488 (#167). See [Overrides](https://docs.actual.ai/guides/overrides)
+
 ## [3.7.6] - 2026-12-09
 
 ### Fixed
