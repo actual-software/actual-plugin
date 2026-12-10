@@ -3767,6 +3767,49 @@ if [ "$(prompt_context | grep -c 'wrote 1 rule file')" = 1 ]; then
 else
   fail "repeated news was not said once" "$(prompt_context)"
 fi
+# At most 20 reports wait for one checkout. Which one a full queue turns away
+# is left open; only the count is pinned. Seeded reports carry fixed times a
+# minute apart, long before any a hook writes, so nothing here reads the clock.
+news_dir() { find "${WORK}/cache" -type d -name 'adr-refresh-news-*' | head -n 1; }
+seed_news() { # dir, id, message, touch -t time
+  printf '{\n  "message": "%s",\n  "problems": []\n}\n' "$3" > "$1/report.$2"
+  touch -t "$4" "$1/report.$2"
+}
+for waiting in 19 20; do
+  rm -rf "${WORK}/cache"
+  KEEP_CACHE=1 run_hook "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/posttooluse-read-governed.json" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=news >/dev/null
+  dir=$(news_dir)
+  i=1
+  while [ -n "$dir" ] && [ "$i" -lt "$waiting" ]; do
+    seed_news "$dir" "seed$i" "Old news $i." "2026010110$(printf '%02d' "$i")"
+    i=$((i + 1))
+  done
+  KEEP_CACHE=1 run_hook "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/posttooluse-read-governed.json" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=news >/dev/null
+  kept=$([ -n "$dir" ] && find "$dir" -name 'report.*' | wc -l | tr -d ' ')
+  if [ "$kept" = 20 ]; then
+    pass "${waiting} reports waiting, one more kept: 20 wait for the next prompt"
+  else
+    fail "${waiting} reports waiting and one more kept should leave 20" "dir=${dir} kept=${kept}"
+  fi
+done
+# Waiting reports reach the agent oldest first, whatever their names, and the
+# prompt's own refresh comes last.
+rm -rf "${WORK}/cache"
+KEEP_CACHE=1 run_hook "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/posttooluse-read-governed.json" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=news >/dev/null
+dir=$(news_dir)
+if [ -n "$dir" ]; then
+  rm -f "$dir"/report.*
+  seed_news "$dir" a "Newest waiting news." 202601011030
+  seed_news "$dir" b "Oldest waiting news." 202601011010
+  seed_news "$dir" c "Middle waiting news." 202601011020
+fi
+KEEP_CACHE=1 run_hook "${HOOKS_DIR}/turn-start.sh" "$TS_PAYLOAD" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=news >/dev/null
+order=$(prompt_context | grep -oE '(Oldest|Middle|Newest) waiting news|wrote 1 rule file' | tr '\n' ',')
+if [ -n "$dir" ] && [ "$order" = "Oldest waiting news,Middle waiting news,Newest waiting news,wrote 1 rule file," ]; then
+  pass "waiting news reaches the prompt oldest first, not by name, and the prompt's own refresh comes last"
+else
+  fail "waiting news was not handed on oldest first with the prompt's own last" "dir=${dir} order=${order}"
+fi
 # A report claimed by a hook that died before reading it waits for the next
 # prompt again; one whose hook still runs is left to it.
 rm -rf "${WORK}/cache"
