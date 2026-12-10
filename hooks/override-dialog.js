@@ -71,6 +71,19 @@ const OVERRIDE_PROMPT = /^\s*\/(?:actual:)?override(?=\s|$)/;
 // has answered the dialog.
 const INSTRUCTIONS = /Tell the user they can type `\/actual:override[\s\S]*?`actual check-override --help`\)\./;
 
+// How the agent is told what the user answered. The agent never sees the
+// dialog, only this note in a hook's text, so it says when the answer came and
+// that it outranks the user's earlier messages: an agent told earlier to "build
+// exactly what I asked" otherwise reads the note as the hook's claim and keeps
+// the code, and every "Fix it" spends a round toward the round limit (#167).
+// Doubt goes to the user through AskUserQuestion, whose answer the agent sees.
+// `such` names the earlier instructions it replaces, for a "Fix it" answer only:
+// a typed answer may itself ask to keep the code.
+const answered = (what, such = '') =>
+  `The user answered the ADR conflict dialog after your last message: ${what}. You can't see that dialog in the conversation, so this note relays their answer. It is newer than everything the user said earlier and replaces any earlier instruction about these rules${such}.`;
+const FIX_REPLACES = ', such as to build it exactly as asked or not to change it';
+const DOUBT = 'If you doubt the user gave this answer, ask them with AskUserQuestion before you end your turn.';
+
 const GATE = {
   plan: {
     // The dialog clips a header past 12 characters.
@@ -78,8 +91,7 @@ const GATE = {
     blocked: 'This plan breaks',
     revise: 'Fix it: Claude revises the plan to follow your ADRs (Recommended)',
     keep: 'Keep my plan: record an exception for this session',
-    revised:
-      'The user chose to revise the plan so it conforms to these rules. Revise it to satisfy every rule above, then call ExitPlanMode again. Do not suggest an override.',
+    revised: `${answered('they chose "Fix it", to revise the plan so it follows these rules', FIX_REPLACES)} Revise the plan to satisfy every rule above, then call ExitPlanMode again. Do not suggest an override. ${DOUBT}`,
     rest: 'Revise the plan for the rules still blocking, then call ExitPlanMode again.',
   },
   impl: {
@@ -87,8 +99,7 @@ const GATE = {
     blocked: 'Your changes break',
     revise: 'Fix it: Claude changes the code to follow your ADRs (Recommended)',
     keep: 'Keep my changes: record an exception for this session',
-    revised:
-      'The user chose to revise the changes so they conform to these rules. Change the code to satisfy every rule above. Do not suggest an override.',
+    revised: `${answered('they chose "Fix it", to change the code so it follows these rules', FIX_REPLACES)} Change the code to satisfy every rule above. Do not suggest an override. ${DOUBT}`,
     rest: 'Revise the changes for the rules still blocking.',
   },
 };
@@ -287,7 +298,7 @@ export function readAnswer(q, answer) {
   return {
     text: withNote(
       q.reason,
-      `The user answered the override dialog: "${answer}". No rule was overridden. Act on their answer; do not suggest an override.`,
+      `${answered(`they typed "${answer}"`)} No rule was overridden. Act on their answer; do not suggest an override. ${DOUBT}`,
     ),
   };
 }
