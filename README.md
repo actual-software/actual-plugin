@@ -27,7 +27,7 @@ Actual.AI Plugin puts well-scoped, well-formatted, automatically maintained rule
 - **Checks the changes** at the end of every turn, and sends a conflict back to the agent with the decision it breaks and why.
 - **Leaves the last word with you.** You can override any rule, and the exception reason is recorded for later analysis.
 - **Writes ADRs with you.** The `adr-draft` skill creates, changes and removes decisions, and `adr-bootstrap` proposes a repository's first set from existing rules and agent logs.
-- **Measures what your ADRs change.** The `adr-eval` skill runs one task twice with Claude Code, with two ADR sets or with ADRs and without, and reports which run used fewer tokens and turns, and what each cost.
+- **Measures what your ADRs change.** The `adr-eval` skill runs one task twice with Claude Code, with two ADR sets or with ADRs and without, and reports which run worked more directly, by tokens, turns and tangents, and what each cost.
 
 In a repository with no rule files the plugin checks nothing; it tells your agent once that no decision governs the repository yet, and offers `adr-bootstrap`.
 

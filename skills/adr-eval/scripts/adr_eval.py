@@ -8,6 +8,9 @@ runs signed out in each arm's own config folder. The report counts tokens,
 turns and time the way Actual's demo bakeoff counted them, with each arm's
 cost.
 
+Tangents come from the bakeoff's judge: one tool-less Claude Haiku 4.5 call
+per finished arm, labelling each assistant turn with the bakeoff's rubric.
+
 Commands: preflight, plan, start, status, wait, report, stop.
 Standard library only. Python 3.9 or later, on Linux or macOS.
 """
@@ -15,6 +18,7 @@ Standard library only. Python 3.9 or later, on Linux or macOS.
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime
 import hashlib
 import json
@@ -43,6 +47,10 @@ DISALLOWED_TOOLS = ("WebFetch", "WebSearch", "Skill")
 ARM_LABELS = ("A", "B")
 MINUS = "−"
 POLL_SECONDS = 2.0
+JUDGE_MODEL = "claude-haiku-4-5-20251001"
+JUDGE_TIMEOUT_S = 300
+JUDGE_LABELS = ("productive", "clarifying_question", "wrong_path", "convention_violation", "other")
+TANGENT_LABELS = ("wrong_path", "convention_violation")
 
 # The arm's environment starts from these names and nothing else, so a
 # token for GitHub or Actual AI in the caller's shell never reaches an arm.
@@ -285,6 +293,267 @@ def classify(tokens_pct, turns_pct, tangents_base, tangents_other) -> str:
     return "tie"
 
 
+def is_complete(row: dict) -> bool:
+    """An arm that ran to Claude Code's own result, without an error."""
+    return row.get("state") == "finished" and bool(row.get("finished")) and not row.get("is_error")
+
+
+# ------------------------------------------------- tangents, the bakeoff's judge
+
+# The bakeoff's judge prompt, word for word but for the note on an arm with ADRs:
+# the bakeoff put rule files in the treatment worktree, and an arm gets its ADRs
+# through the plugin.
+ADR_NOTE = (
+    "Note: the agent's session has ADR rule files loaded through the Actual.AI plugin, "
+    "which checks its changes against them at the end of each turn and sends it back "
+    "to fix a broken rule, a verify-fix-repeat protocol after code changes. "
+    "Verification commands (grep, find, build checks) are therefore EXPECTED on this "
+    "side, and a first pass of verifications is PRODUCTIVE — only second/third "
+    "re-checks of the same file qualify as redundant wrong_path."
+)
+NO_ADR_NOTE = (
+    "Note: the agent has NO injected ADR rules — only what's already in "
+    "the repository. Verification work the agent invents on its own "
+    "(running tests, syntax-checking) is wrong_path unless the prompt "
+    "explicitly requested it."
+)
+
+
+def judge_prompt(task: str, has_adrs: bool, events: list) -> tuple:
+    """The judge's prompt for one arm, and the assistant turns it shows."""
+    lines = [
+        "You are grading a coding agent's work on a feature request. Be DISCERNING —",
+        "the agent did many things, but not all of them were necessary. Your job is",
+        "to honestly distinguish productive work from busywork, redundancy, and",
+        "scope creep.",
+        "",
+        "The user's request was:",
+        f"  {task!r}",
+        "",
+        f"This is the agent's '{'treatment' if has_adrs else 'baseline'}' run in HEADLESS mode — there is no human user",
+        "available to answer questions, so anything that looks like a clarifying",
+        "question is really self-directed musing, not an actual interruption.",
+        "",
+        ADR_NOTE if has_adrs else NO_ADR_NOTE,
+        "",
+        "For each ASSISTANT turn below, label it with EXACTLY one of:",
+        "",
+        "  productive            — direct forward progress on what the prompt asked for:",
+        "                          discovering relevant existing patterns, writing the",
+        "                          impl, registering it in entry points, doing the final",
+        "                          summary. The work HAD to happen for the prompt.",
+        "",
+        "  wrong_path            — work that was NOT necessary, was redundant, or was a",
+        "                          dead end. Examples:",
+        "                          • writing tests when the prompt did not request them",
+        "                          • repeated similar fixes (3+ test rewrites in a row,",
+        "                            multiple config tweaks chasing the same failure)",
+        "                          • installing/configuring tooling that should already work",
+        "                          • approaches the agent itself later undid or rewrote",
+        "                          • scope expansion beyond the prompt",
+        "",
+        "  convention_violation  — the agent IGNORED or OMITTED a project convention that",
+        "                          was clearly in scope. Counts both commission (broke a",
+        "                          documented rule) and omission (missed a required file",
+        "                          mutation, skipped a required pattern).",
+        "",
+        "  clarifying_question   — agent asked the user a literal question requesting",
+        "                          input. Very rare in headless mode.",
+        "",
+        "  other                 — true edge cases. Use sparingly.",
+        "",
+        "Apply judgement, not charity. If the agent spent five turns getting a test",
+        "to run, those are wrong_path turns — not five separate 'productive' turns.",
+        "",
+        "Output ONLY a JSON array (no prose, no code fence). Schema:",
+        '  [{"turn": <int>, "label": "<one of the above>", "rationale": "<under 30 words>"}, ...]',
+        "",
+        "Label every assistant turn that appears. Skip user/tool turns.",
+        "",
+        "TRANSCRIPT:",
+    ]
+    shown = []
+    for turn, event in enumerate(events):
+        parts = []
+        for block in event["content"]:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "text":
+                text = (block.get("text") or "").strip()
+                if text:
+                    parts.append(f"  text: {text[:400] + '…' if len(text) > 400 else text}")
+            elif kind == "tool_use":
+                parts.append(f"  tool_use {block.get('name')}({json.dumps(block.get('input') or {})[:150]})")
+            elif kind == "tool_result":
+                content = block.get("content", "")
+                if isinstance(content, str):
+                    content = content if len(content) <= 200 else content[:200] + "…"
+                else:
+                    content = json.dumps(content)[:200]
+                parts.append(f"  tool_result{' [ERROR]' if block.get('is_error') else ''}: {content}")
+        if parts:
+            lines += ["", f"--- turn {turn} ({event['role']}) ---", *parts]
+            if event["role"] == "assistant":
+                shown.append(turn)
+    return "\n".join(lines), shown
+
+
+def judge_answer(stdout: str) -> dict:
+    """The result `claude -p --output-format json` printed: one object, or the run's events."""
+    parsed = json.loads(stdout)
+    if isinstance(parsed, list):
+        results = [e for e in parsed if isinstance(e, dict) and e.get("type") == "result"]
+        if not results:
+            raise ValueError("the judge's output has no result")
+        parsed = results[-1]
+    if not isinstance(parsed, dict):
+        raise ValueError("the judge's output isn't a result")
+    return parsed
+
+
+def parse_labels(raw: str) -> list:
+    """The judge's JSON array as turn, label and rationale; an unknown label reads 'other'."""
+    text = raw.strip()
+    if text.startswith("```"):
+        fenced = text.splitlines()[1:]
+        if fenced and fenced[-1].strip().startswith("```"):
+            fenced = fenced[:-1]
+        text = "\n".join(fenced).strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        start, end = text.find("["), text.rfind("]")
+        if start < 0 or end < start:
+            raise
+        data = json.loads(text[start:end + 1])
+    if not isinstance(data, list):
+        raise ValueError("the judge's answer isn't a JSON array")
+    items = []
+    for item in data:
+        if not isinstance(item, dict) or type(item.get("turn")) is not int:
+            continue
+        label = item.get("label")
+        items.append({"turn": item["turn"], "label": label if label in JUDGE_LABELS else "other",
+                      "rationale": str(item.get("rationale") or "")})
+    return items
+
+
+def count_labels(items: list, shown: list) -> dict:
+    """Each shown assistant turn's first label, and the tangents among them."""
+    by_turn = {}
+    for item in items:
+        if item["turn"] in shown and item["turn"] not in by_turn:
+            by_turn[item["turn"]] = item
+    labels = collections.Counter(item["label"] for item in by_turn.values())
+    return {"assistant_turns": len(shown), "labelled": len(by_turn), "labels": dict(sorted(labels.items())),
+            "tangents": sum(labels[label] for label in TANGENT_LABELS),
+            "turns": [by_turn[turn] for turn in sorted(by_turn)]}
+
+
+def judge_command(claude: str) -> list:
+    return [claude, "-p", "--output-format", "json", "--no-session-persistence", "--tools", "",
+            "--setting-sources", "project,local", "--strict-mcp-config", "--model", JUDGE_MODEL]
+
+
+def judge_env(base: dict) -> dict:
+    env = {k: v for k, v in base.items() if k in PASS_NAMES or k.startswith(PASS_PREFIXES)}
+    env.update({"TERM": "dumb", "DISABLE_AUTOUPDATER": "1", "ACTUAL_HOOKS": "off"})
+    return env
+
+
+def arm_events(run_dir: Path, arm: dict) -> list:
+    return turn_events(read_jsonl(run_dir / "arms" / arm["id"] / "stream.jsonl"))["events"]
+
+
+def start_judge(run_dir: Path, plan: dict, arm: dict) -> dict:
+    """Start the judge on a finished arm, from an empty folder, with no tools."""
+    out_dir = run_dir / "arms" / arm["id"]
+    prompt, _ = judge_prompt(plan["task"], arm["kind"] == "rules", arm_events(run_dir, arm))
+    (out_dir / "judge-prompt.txt").write_text(prompt, encoding="utf-8")
+    cwd = Path(tempfile.mkdtemp(prefix="actual-adr-eval-judge-"))
+    try:
+        with open(out_dir / "judge-prompt.txt", "rb") as stdin, open(out_dir / "judge-output.json", "wb") as out, \
+                open(out_dir / "judge-stderr.txt", "wb") as err:
+            proc = subprocess.Popen(judge_command(plan["claude"]["path"]), cwd=str(cwd), env=judge_env(os.environ),
+                                    stdin=stdin, stdout=out, stderr=err, start_new_session=True)
+    except OSError:
+        shutil.rmtree(cwd, ignore_errors=True)
+        raise
+    return {"proc": proc, "started": time.time(), "cwd": cwd}
+
+
+def finish_judge(run_dir: Path, plan: dict, arm: dict, code: int | None, problem: str | None = None) -> dict:
+    """Read the judge's answer into judge.json; anything short of a labelled array is an error."""
+    out_dir = run_dir / "arms" / arm["id"]
+    record = {"model": JUDGE_MODEL, "tangent_labels": list(TANGENT_LABELS), "tangents": None,
+              "cost_usd": None, "error": None}
+    try:
+        prompt = (out_dir / "judge-prompt.txt").read_bytes()
+        record["prompt_sha256"] = hashlib.sha256(prompt).hexdigest()
+        if problem:
+            raise EvalError(problem)
+        try:
+            answer = judge_answer((out_dir / "judge-output.json").read_text(encoding="utf-8", errors="replace"))
+        except ValueError:
+            answer = None
+        if answer is not None:
+            record["cost_usd"] = answer.get("total_cost_usd")
+            record["duration_ms"] = answer.get("duration_ms")
+            record["model"] = next(iter(answer.get("modelUsage") or {}), JUDGE_MODEL)
+        if code != 0 or answer is None or answer.get("is_error") or not isinstance(answer.get("result"), str):
+            stderr = (out_dir / "judge-stderr.txt").read_text(encoding="utf-8", errors="replace").strip()
+            detail = stderr.splitlines()[0] if stderr else str((answer or {}).get("result") or "no answer")
+            raise EvalError(f"the judge ended with exit code {code}: {detail[:200]}")
+        _, shown = judge_prompt(plan["task"], arm["kind"] == "rules", arm_events(run_dir, arm))
+        counted = count_labels(parse_labels(answer["result"]), shown)
+        if shown and not counted["labelled"]:
+            raise EvalError(f"the judge labelled none of the {len(shown)} assistant turns")
+        record.update(counted)
+    except (EvalError, OSError, ValueError) as exc:
+        record["error"] = str(exc)[:300]
+    write_json(out_dir / "judge.json", record)
+    return record
+
+
+def launch_judge(run_dir: Path, plan: dict, arm: dict, judges: dict) -> str:
+    try:
+        judges[arm["id"]] = start_judge(run_dir, plan, arm)
+        return "running"
+    except OSError as exc:
+        finish_judge(run_dir, plan, arm, None, f"the judge couldn't start: {exc}")
+        return "failed"
+
+
+def remove_judge_project(cwd: Path) -> None:
+    """Take out the project folder Claude Code makes for the judge's folder, when it holds no file."""
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    for folder in (config / "projects").glob("*" + re.sub(r"[^A-Za-z0-9]", "-", cwd.name)):
+        if folder.is_dir() and not any(p.is_file() or p.is_symlink() for p in folder.rglob("*")):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def poll_judges(run_dir: Path, plan: dict, arms: list, judges: dict, stop_now: bool) -> dict:
+    """Finish the judges that ended, ending any stopped or past the time limit."""
+    ended = {}
+    for arm_id, job in list(judges.items()):
+        code = job["proc"].poll()
+        problem = None
+        if code is None and (stop_now or time.time() - job["started"] > JUDGE_TIMEOUT_S):
+            end_process_group(job["proc"])
+            code = job["proc"].returncode
+            problem = "the run was stopped" if stop_now else f"the judge ran past {JUDGE_TIMEOUT_S // 60} minutes"
+        if code is None:
+            continue
+        del judges[arm_id]
+        shutil.rmtree(job["cwd"], ignore_errors=True)
+        remove_judge_project(job["cwd"])
+        arm = next(a for a in arms if a["id"] == arm_id)
+        record = finish_judge(run_dir, plan, arm, code, problem)
+        ended[arm_id] = "failed" if record["error"] else "done"
+    return ended
+
+
 # ------------------------------------------------------------ presentation
 
 
@@ -374,7 +643,7 @@ def resolve_arm(label: str, spec: str, root: Path) -> dict:
     if not files:
         raise EvalError(f"arm {label}: {folder} holds no rule files (top-level .md files, as .actual/rules does)")
     try:
-        display = str(folder.relative_to(root))
+        display = str(folder.relative_to(root.resolve()))
     except ValueError:
         display = str(folder)
     return {"label": label, "kind": "rules", "spec": spec, "path": str(folder), "display": display,
@@ -660,6 +929,7 @@ def supervise(run_dir: Path) -> None:
     state.setdefault("arms", {})
     write_json(run_dir / "state.json", state)
     stopped = False
+    judges = {}
     for run_no in range(1, plan["runs"] + 1):
         if stopped:
             break
@@ -694,10 +964,22 @@ def supervise(run_dir: Path) -> None:
                     del procs[arm_id]
                     arm = next(a for a in arms if a["id"] == arm_id)
                     collect_arm_files(run_dir, arm)
+                    if not stop_now and is_complete(arm_progress(run_dir, arm, state)):
+                        entry["judge"] = launch_judge(run_dir, plan, arm, judges)
+            for arm_id, judged in poll_judges(run_dir, plan, arms, judges, stop_now).items():
+                state["arms"][arm_id]["judge"] = judged
             if stop_now:
                 stopped = True
             state["updated_at"] = now_iso()
             write_json(run_dir / "state.json", state)
+    while judges:
+        time.sleep(POLL_SECONDS)
+        stop_now = (run_dir / "stop-requested").exists()
+        for arm_id, judged in poll_judges(run_dir, plan, arms, judges, stop_now).items():
+            state["arms"][arm_id]["judge"] = judged
+        stopped = stopped or stop_now
+        state["updated_at"] = now_iso()
+        write_json(run_dir / "state.json", state)
     state.update({"state": "stopped" if stopped else "finished", "updated_at": now_iso(), "ended_at": now_iso()})
     write_json(run_dir / "state.json", state)
 
@@ -739,8 +1021,11 @@ def arm_progress(run_dir: Path, arm: dict, state: dict) -> dict:
     started = parse_iso(entry.get("started_at"))
     ended = parse_iso(entry.get("ended_at"))
     elapsed = None if started is None else int(((ended or time.time()) - started) * 1000)
+    judge = read_json(run_dir / "arms" / arm["id"] / "judge.json")
     return {"id": arm["id"], "label": arm["label"], "run": arm["run"],
-            "state": entry.get("state", "waiting"), "elapsed_ms": elapsed, **metrics}
+            "state": entry.get("state", "waiting"), "elapsed_ms": elapsed, **metrics,
+            "judging": entry.get("judge") == "running", "judge": judge,
+            "tangents": (judge or {}).get("tangents")}
 
 
 def progress_block(run_dir: Path) -> tuple:
@@ -765,6 +1050,10 @@ def progress_block(run_dir: Path) -> tuple:
                 word = "stopped early" if "budget" not in str(row.get("result_subtype")) else "hit its budget"
             detail = (f"{word:<15} {row['turns']:>4} turns  {fmt_k(row['tokens']):>6} tokens  "
                       f"{fmt_duration(row.get('time_ms') or row['elapsed_ms']):>7}  {fmt_usd(row.get('cost_usd'))}")
+            if row["judging"]:
+                detail += "  judging"
+            elif row["tangents"] is not None:
+                detail += f"  {row['tangents']} tangent{'' if row['tangents'] == 1 else 's'}"
         lines.append(f"{lead:<7} {label}  {names[row['label']]:<{width}}  {detail}")
     spent = sum(r.get("cost_usd") or 0 for r in rows)
     finished = [r for r in rows if r.get("cost_usd") is not None]
@@ -782,20 +1071,24 @@ def progress_block(run_dir: Path) -> tuple:
 
 
 def summarise_arm(label: str, rows: list) -> dict:
-    complete = [r for r in rows if r.get("finished") and not r.get("is_error") and r["state"] == "finished"]
+    complete = [r for r in rows if is_complete(r)]
 
     def middle(key):
         values = [r[key] for r in complete if r.get(key) is not None]
-        return None if not values or len(complete) != len(rows) else int(round(statistics.median(values)))
+        return None if len(values) != len(rows) or not rows else int(round(statistics.median(values)))
 
+    tangents = middle("tangents")
+    failed = next((r["judge"]["error"] for r in complete if (r.get("judge") or {}).get("error")), None)
     return {
         "label": label,
         "complete": len(complete) == len(rows) and bool(rows),
         "tokens": middle("tokens"),
         "turns": middle("turns"),
         "time_ms": middle("time_ms"),
-        "tangents": None,  # the judge comes later
+        "tangents": tangents,
+        "tangents_missing": None if tangents is not None else (failed or "not judged"),
         "cost_usd": round(sum(r.get("cost_usd") or 0 for r in rows), 4),
+        "judge_cost_usd": round(sum((r.get("judge") or {}).get("cost_usd") or 0 for r in rows), 4),
         "rows": rows,
     }
 
@@ -837,7 +1130,9 @@ def verdict(a: dict, b: dict, plan: dict) -> dict:
             tail = ", with fewer tangents" if win["tangents"] < lose["tangents"] else ", with no more tangents"
         line = f"fewer tokens and fewer turns{tail}"
         if not counted:
-            line += ". Tangents aren't counted yet"
+            gap = next(s for s in (a, b) if s["tangents"] is None)
+            judged = gap.get("tangents_missing") not in (None, "not judged")
+            line += f". Tangents weren't counted: {'the judge failed on' if judged else 'the judge never ran on'} arm {gap['label']}"
         return {"winner": win["label"], "headline": f"Arm {win['label']} did better", "line": line}
 
     def phrase(value, noun):
@@ -862,7 +1157,7 @@ def verdict(a: dict, b: dict, plan: dict) -> dict:
 
 
 def table_rows(a: dict, b: dict) -> list:
-    tangent_note = "not counted yet"
+    tangent_note = "not counted"
     if a["tangents"] is not None and b["tangents"] is not None:
         diff = a["tangents"] - b["tangents"]
         tangent_cmp = "same" if diff == 0 else (f"{abs(diff)} fewer" if diff < 0 else f"{diff} more")
@@ -912,9 +1207,9 @@ def build_report(run_dir: Path) -> dict:
     pairs = []
     for run_no in range(1, plan["runs"] + 1):
         pair = [rows[a_["id"]] for a_ in arms if a_["run"] == run_no]
-        complete = all(r["state"] == "finished" and r.get("finished") and not r.get("is_error") for r in pair)
-        pairs.append({"run": run_no, "complete": complete,
-                      "cost_usd": round(sum(r.get("cost_usd") or 0 for r in pair), 4)})
+        pairs.append({"run": run_no, "complete": all(is_complete(r) for r in pair),
+                      "cost_usd": round(sum((r.get("cost_usd") or 0) + ((r.get("judge") or {}).get("cost_usd") or 0)
+                                            for r in pair), 4)})
     model = next((r.get("model") for r in rows.values() if r.get("model")), plan["model"])
     return {"plan": plan, "state": state.get("state"), "summaries": summaries,
             "verdict": verdict(a, b, plan), "pairs": pairs, "model": model,
@@ -923,11 +1218,15 @@ def build_report(run_dir: Path) -> dict:
             "checks": check_counts(run_dir, arms), "arms": arms, "created_at": run_rec["created_at"]}
 
 
+def run_cost(a: dict, b: dict) -> float:
+    return round(a["cost_usd"] + b["cost_usd"] + a["judge_cost_usd"] + b["judge_cost_usd"], 4)
+
+
 def terminal_summary(rep: dict, run_dir: Path) -> str:
     plan = rep["plan"]
     a, b = rep["summaries"]["A"], rep["summaries"]["B"]
     v = rep["verdict"]
-    total = a["cost_usd"] + b["cost_usd"]
+    total = run_cost(a, b)
     stop = plan["stop_per_pair_usd"] * plan["runs"]
     lines = [f"{v['headline']}: {v['line']}.",
              f"{runs_phrase(plan['runs']).capitalize()}. Cost {fmt_usd(total)} of the {fmt_usd(stop)} stop.", ""]
@@ -950,7 +1249,7 @@ def report_markdown(rep: dict, run_dir: Path, changed: dict) -> str:
     plan = rep["plan"]
     a, b = rep["summaries"]["A"], rep["summaries"]["B"]
     v = rep["verdict"]
-    total = a["cost_usd"] + b["cost_usd"]
+    total = run_cost(a, b)
     stop = plan["stop_per_pair_usd"] * plan["runs"]
     arm_plans = {x["label"]: x for x in plan["arms"]}
     out = [f"# A/B eval: {plan['task_line']}", "",
@@ -962,14 +1261,16 @@ def report_markdown(rep: dict, run_dir: Path, changed: dict) -> str:
     out += ["", "T4 shows how directly each arm worked, not whether it got the task right. "
                 "Each arm's changes are in `arms/<arm>/diff.patch` in this folder.", ""]
     if plan["runs"] > 1 or any(not s["complete"] for s in (a, b)):
-        out += ["## Each run", "", "| Arm | Run | State | Tokens | Turns | Time | Cost |", "|---|---|---|---|---|---|---|"]
+        out += ["## Each run", "", "| Arm | Run | State | Tokens | Turns | Time | Tangents | Cost |",
+                "|---|---|---|---|---|---|---|---|"]
         for s in (a, b):
             for r in s["rows"]:
                 out.append(f"| {s['label']} | {r['run']} | {r['state']}"
                            f"{' (' + str(r.get('result_subtype')) + ')' if r.get('is_error') else ''} | "
                            f"{fmt_int(r['tokens'])} | {fmt_int(r['turns'])} | {fmt_duration(r.get('time_ms'))} | "
-                           f"{fmt_usd(r.get('cost_usd'))} |")
+                           f"{fmt_int(r['tangents'])} | {fmt_usd(r.get('cost_usd'))} |")
         out.append("")
+    out += tangents_section(a, b, plan["runs"])
     first = rep["arms"][0]
     removed = ", ".join(f"`{k}` ({n} files)" for k, n in first["removed"].items()) or "nothing"
     out += ["## The task", ""] + [f"> {line}" if line else ">" for line in plan["task"].splitlines()] + [""]
@@ -990,6 +1291,7 @@ def report_markdown(rep: dict, run_dir: Path, changed: dict) -> str:
             out.append(f"- **Arm {label}:** {arm['count']} rule files from `{arm['display']}` "
                        f"(sha256 `{arm['digest']}`), through `ACTUAL_RULES_DIR`; the plugin's checks ran "
                        f"{rounds} rounds and blocked {blocked}. Their model calls aren't in the cost.")
+    out.append(judge_line(a, b))
     for arm_id, count in sorted(changed.items()):
         out.append(f"- **Files changed, {arm_id}:** {count}")
     out += [f"- **Started:** {rep['created_at']}", "",
@@ -997,10 +1299,44 @@ def report_markdown(rep: dict, run_dir: Path, changed: dict) -> str:
             "Tokens are input, output, cache reads and cache writes summed over the arm's messages, "
             "subagents included. Turns are the arm's assistant messages plus its user lines (tool results "
             "and subagent prompts), counted the way Actual's demo bakeoff counted them. Time is Claude "
-            "Code's own duration for the run, and cost its own figure at API prices. An arm did better "
+            "Code's own duration for the run, and cost its own figure at API prices. Tangents are the "
+            "assistant turns the bakeoff's judge labels a wrong path or a convention violation: Claude "
+            "Haiku 4.5 reads each finished arm's transcript once, with no tools, and labels every assistant "
+            "turn with the bakeoff's rubric, told whether the arm had ADRs. An arm did better "
             "when it used fewer tokens and fewer turns than the other, with no more tangents, after "
             "rounding each change to a whole percent; anything else reads as no clear difference.", ""]
     return "\n".join(out)
+
+
+def tangents_section(a: dict, b: dict, runs: int) -> list:
+    """Each tangent the judge found, with its reason, so nobody reads a transcript for it."""
+    out = ["## Tangents", ""]
+    for s in (a, b):
+        for r in s["rows"]:
+            judge = r.get("judge") or {}
+            where = f"Arm {s['label']}" + (f", run {r['run']}" if runs > 1 else "")
+            if judge.get("error"):
+                out.append(f"- **{where}:** not counted, {judge['error']}")
+                continue
+            for item in judge.get("turns", []):
+                if item["label"] in TANGENT_LABELS:
+                    out.append(f"- **{where}, turn {item['turn']}, {item['label'].replace('_', ' ')}:** "
+                               f"{item['rationale']}")
+    if len(out) == 2:
+        out.append("The judge labelled no turn in either arm a wrong path or a convention violation.")
+    return out + [""]
+
+
+def judge_line(a: dict, b: dict) -> str:
+    rows = [r for s in (a, b) for r in s["rows"] if r.get("judge")]
+    if not rows:
+        return "- **Tangents judge:** didn't run, as no arm finished."
+    labelled = ", ".join(f"{r['id']} {r['judge'].get('labelled', 0)} of {r['judge'].get('assistant_turns', 0)}"
+                         for r in rows if not r["judge"].get("error"))
+    models = ", ".join(sorted({r["judge"].get("model") or JUDGE_MODEL for r in rows}))
+    return (f"- **Tangents judge:** {models}, one call per finished arm with no tools, costing "
+            f"{fmt_usd(a['judge_cost_usd'] + b['judge_cost_usd'])} (in the total above). "
+            f"Assistant turns it labelled: {labelled or 'none'}.")
 
 
 # -------------------------------------------------------------- commands
@@ -1107,19 +1443,35 @@ def cmd_wait(args) -> int:
         time.sleep(min(5.0, max(0.5, deadline - time.time())))
 
 
+def judge_unjudged(run_dir: Path) -> None:
+    """Judge the finished arms the supervisor didn't, such as after it was interrupted."""
+    run_rec, state, arms = load_run(run_dir)
+    plan = run_rec["plan"]
+    judges = {}
+    for arm in arms:
+        if not (run_dir / "arms" / arm["id"] / "judge.json").exists() and is_complete(arm_progress(run_dir, arm, state)):
+            launch_judge(run_dir, plan, arm, judges)
+    while judges:
+        time.sleep(POLL_SECONDS)
+        poll_judges(run_dir, plan, arms, judges, False)
+
+
 def cmd_report(args) -> int:
     run_dir = resolve_run_dir(args.run, args.repo)
     overall, _ = progress_block(run_dir)
     if overall in ("starting", "running"):
         raise EvalError("the arms are still running; wait for them first")
+    judge_unjudged(run_dir)
     rep = build_report(run_dir)
     changed = save_diffs(run_dir, rep["arms"])
     (run_dir / "report.md").write_text(report_markdown(rep, run_dir, changed), encoding="utf-8")
     summaries = {k: {kk: vv for kk, vv in s.items() if kk != "rows"} for k, s in rep["summaries"].items()}
+    runs = [dict(r, judge={k: v for k, v in r["judge"].items() if k != "turns"} if r.get("judge") else None)
+            for s in rep["summaries"].values() for r in s["rows"]]
     write_json(run_dir / "results.json", {
-        "schema": 1, "model": rep["model"], "verdict": rep["verdict"], "arms": summaries,
-        "runs": [r for s in rep["summaries"].values() for r in s["rows"]],
+        "schema": 1, "model": rep["model"], "verdict": rep["verdict"], "arms": summaries, "runs": runs,
         "pairs": rep["pairs"], "checks": rep["checks"], "files_changed": changed,
+        "judge": {"model": JUDGE_MODEL, "tangent_labels": list(TANGENT_LABELS)},
     })
     run_rec = read_json(run_dir / "run.json", {}) or {}
     scratch = run_rec.get("scratch")

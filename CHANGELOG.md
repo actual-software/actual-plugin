@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [3.9.0] - 2026-12-10
 
 ### Added
-- The `adr-eval` skill runs an A/B eval of your ADRs on one coding task. Claude Code does the task twice, once with each ADR set you pick (this repository's, another folder of rule files, or none), each time in a scratch copy of the repository with the Actual CLI signed out. It shows the estimated cost and asks before anything runs, then reports which run used fewer tokens and turns, how long each took and what each cost, counted the way Actual's published demo figures were. Needs Python 3.9 or later. See [The adr-eval skill](https://docs.actual.ai/plugin/skills/adr-eval)
+- The `adr-eval` skill runs an A/B eval of your ADRs on one coding task. Claude Code does the task twice, once with each ADR set you pick (this repository's, another folder of rule files, or none), each time in a scratch copy of the repository with the Actual CLI signed out. It shows the estimated cost and asks before anything runs, then reports which run used fewer tokens and turns with no more tangents (the turns a judge model labels a wrong path or a broken convention), how long each took and what each cost, counted the way Actual's published demo figures were. Needs Python 3.9 or later. See [The adr-eval skill](https://docs.actual.ai/plugin/skills/adr-eval)
 
 ### Fixed
 - Choosing "Fix it" when a check blocks your changes now gets them fixed, even if you told Claude earlier in the session to build it exactly as asked. Before, Claude kept your code as it was and the check blocked it again. If Claude isn't sure you chose "Fix it", it now asks you. Reported by @Shweta488 (#167). See [Overrides](https://docs.actual.ai/guides/overrides)

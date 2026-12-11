@@ -1,6 +1,6 @@
 interface:
   display_name: "A/B eval of ADRs"
-  short_description: "Run one task with two ADR sets, or ADRs and none, and compare tokens, turns, time and cost"
+  short_description: "Run one task with two ADR sets, or ADRs and none, and compare tokens, turns, time, tangents and cost"
   default_prompt: "Use $adr-eval to compare this repository's ADRs against no ADRs on this task."
   brand_color: "#06E58B"
 

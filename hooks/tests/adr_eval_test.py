@@ -116,8 +116,24 @@ class Verdict(unittest.TestCase):
     def test_an_arm_with_fewer_tokens_and_turns_did_better(self):
         v = ae.verdict(summary("A", 402118, 31), summary("B", 633904, 52), PLAN)
         self.assertEqual((v["winner"], v["headline"]), ("A", "Arm A did better"))
-        self.assertIn("Tangents aren't counted yet", v["line"])
+        self.assertIn("Tangents weren't counted: the judge never ran on arm A", v["line"])
         self.assertEqual(ae.verdict(summary("A", 9, 9), summary("B", 5, 5), PLAN)["winner"], "B")
+
+    def test_a_win_says_which_arm_the_judge_failed_on(self):
+        b = dict(summary("B", 200, 20), tangents_missing="the judge ended with exit code 1: Not logged in")
+        v = ae.verdict(summary("A", 100, 10, tangents=2), b, PLAN)
+        self.assertEqual(v["line"], "fewer tokens and fewer turns. Tangents weren't counted: the judge failed on arm B")
+
+    def test_an_arm_counts_tangents_only_when_every_run_was_judged(self):
+        def row(run, tangents, error=None):
+            return {"run": run, "state": "finished", "finished": True, "is_error": False, "tokens": 10, "turns": 2,
+                    "time_ms": 5, "cost_usd": 1.0, "tangents": tangents,
+                    "judge": {"tangents": tangents, "error": error, "cost_usd": 0.01}}
+
+        s = ae.summarise_arm("A", [row(1, 1), row(2, 4), row(3, 2)])
+        self.assertEqual((s["tangents"], s["tangents_missing"], s["judge_cost_usd"]), (2, None, 0.03))
+        s = ae.summarise_arm("A", [row(1, 1), row(2, None, "the judge ran past 5 minutes")])
+        self.assertEqual((s["tangents"], s["tangents_missing"]), (None, "the judge ran past 5 minutes"))
 
     def test_mixed_results_read_no_clear_difference(self):
         v = ae.verdict(summary("A", 512330, 35), summary("B", 582016, 33), PLAN)
@@ -232,9 +248,117 @@ class Arms(unittest.TestCase):
             self.assertIn(part, joined)
 
 
+class Judge(unittest.TestCase):
+    """The bakeoff's tangents judge: its prompt, its answer and the count."""
+
+    EVENTS = [
+        {"role": "assistant", "tokens": 1, "content": [{"type": "thinking", "thinking": "hidden"},
+                                                       {"type": "text", "text": "x" * 450}]},
+        {"role": "user", "tokens": 0, "content": [{"type": "tool_result", "content": "y" * 250, "is_error": True}]},
+        {"role": "assistant", "tokens": 1, "content": [{"type": "thinking", "thinking": "only thinking"}]},
+        {"role": "assistant", "tokens": 1, "content": [{"type": "tool_use", "name": "Bash",
+                                                        "input": {"command": "z" * 200}}]},
+        {"role": "user", "tokens": 0, "content": [{"type": "tool_result", "content": [{"type": "text", "text": "ok"}]}]},
+    ]
+
+    def test_the_prompt_is_the_bakeoffs_with_a_note_on_the_arms_adrs(self):
+        with_adrs, shown = ae.judge_prompt("Add a 'health' check.", True, self.EVENTS)
+        without, _ = ae.judge_prompt("Add a 'health' check.", False, self.EVENTS)
+        self.assertTrue(with_adrs.startswith(
+            "You are grading a coding agent's work on a feature request. Be DISCERNING —\n"))
+        self.assertIn("\n  \"Add a 'health' check.\"\n", with_adrs)  # quoted as the bakeoff quoted it
+        self.assertIn("This is the agent's 'treatment' run in HEADLESS mode", with_adrs)
+        self.assertIn("This is the agent's 'baseline' run in HEADLESS mode", without)
+        self.assertIn("loaded through the Actual.AI plugin", with_adrs)
+        self.assertIn("Note: the agent has NO injected ADR rules — only what's already in the repository.", without)
+        for text in (with_adrs, without):
+            self.assertIn("Label every assistant turn that appears. Skip user/tool turns.\n\nTRANSCRIPT:\n", text)
+        self.assertEqual(with_adrs.split("TRANSCRIPT:")[1], without.split("TRANSCRIPT:")[1])
+        self.assertEqual(shown, [0, 3])
+
+    def test_the_transcript_shows_each_turn_as_the_bakeoff_did(self):
+        prompt, _ = ae.judge_prompt("task", False, self.EVENTS)
+        expected = "\n".join([
+            "", "--- turn 0 (assistant) ---", "  text: " + "x" * 400 + "…",
+            "", "--- turn 1 (user) ---", "  tool_result [ERROR]: " + "y" * 200 + "…",
+            "", "--- turn 3 (assistant) ---", "  tool_use Bash(" + json.dumps({"command": "z" * 200})[:150] + ")",
+            "", "--- turn 4 (user) ---", '  tool_result: [{"type": "text", "text": "ok"}]'])
+        self.assertEqual(prompt.split("TRANSCRIPT:\n", 1)[1], expected)
+
+    def test_an_answer_parses_from_a_fence_or_around_prose(self):
+        fenced = '```json\n[{"turn": 0, "label": "wrong_path", "rationale": "tests nobody asked for"}]\n```'
+        self.assertEqual(ae.parse_labels(fenced),
+                         [{"turn": 0, "label": "wrong_path", "rationale": "tests nobody asked for"}])
+        prose = 'Here are the labels:\n[{"turn": 3, "label": "guess"}, {"turn": "4", "label": "productive"}, 7]'
+        self.assertEqual(ae.parse_labels(prose), [{"turn": 3, "label": "other", "rationale": ""}])
+        for bad in ('{"turn": 0}', "no labels"):
+            with self.assertRaises(ValueError):
+                ae.parse_labels(bad)
+
+    def test_tangents_are_wrong_paths_and_convention_violations_on_shown_turns(self):
+        items = [{"turn": 0, "label": "wrong_path", "rationale": "a"}, {"turn": 0, "label": "productive", "rationale": "b"},
+                 {"turn": 1, "label": "wrong_path", "rationale": "a tool turn"},
+                 {"turn": 3, "label": "convention_violation", "rationale": "c"},
+                 {"turn": 5, "label": "clarifying_question", "rationale": "d"},
+                 {"turn": 9, "label": "wrong_path", "rationale": "no such turn"}]
+        counted = ae.count_labels(items, [0, 3, 5, 7])
+        self.assertEqual((counted["tangents"], counted["labelled"], counted["assistant_turns"]), (2, 3, 4))
+        self.assertEqual(counted["labels"], {"clarifying_question": 1, "convention_violation": 1, "wrong_path": 1})
+        self.assertEqual([i["turn"] for i in counted["turns"]], [0, 3, 5])
+
+    def test_the_answer_is_the_result_printed_alone_or_among_events(self):
+        alone = {"type": "result", "result": "[]", "total_cost_usd": 0.01}
+        self.assertEqual(ae.judge_answer(json.dumps(alone)), alone)
+        self.assertEqual(ae.judge_answer(json.dumps([{"type": "system"}, alone])), alone)
+        with self.assertRaises(ValueError):
+            ae.judge_answer(json.dumps([{"type": "system"}]))
+
+    def test_the_judge_runs_haiku_with_no_tools_and_none_of_the_users_setup(self):
+        cmd = ae.judge_command("/bin/claude")
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        joined = " ".join(cmd)
+        for part in ("-p --output-format json --no-session-persistence", "--setting-sources project,local",
+                     "--strict-mcp-config", "--model claude-haiku-4-5-20251001"):
+            self.assertIn(part, joined)
+        env = ae.judge_env(Arms.BASE)
+        self.assertEqual(env["ACTUAL_HOOKS"], "off")
+        for name in ("ACTUAL_TOKEN", "GH_TOKEN", "CLAUDECODE", "ACTUAL_CONFIG"):
+            self.assertFalse(name in env, name)
+        self.assertTrue("ANTHROPIC_API_KEY" in env)
+
+    def test_a_judge_that_fails_or_labels_nothing_counts_no_tangents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            out = run_dir / "arms" / "b1"
+            out.mkdir(parents=True)
+            lines = [assistant("m1", [TEXT], usage(1)), result()]
+            (out / "stream.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+            (out / "judge-prompt.txt").write_text("prompt")
+            (out / "judge-output.json").write_text("")
+            (out / "judge-stderr.txt").write_text("Not logged in\nmore\n")
+            plan, arm = {"task": "t"}, {"id": "b1", "kind": "none"}
+            record = ae.finish_judge(run_dir, plan, arm, 1)
+            self.assertEqual((record["tangents"], record["error"]),
+                             (None, "the judge ended with exit code 1: Not logged in"))
+
+            def answer(labels):
+                (out / "judge-output.json").write_text(json.dumps(
+                    {"type": "result", "is_error": False, "result": json.dumps(labels), "total_cost_usd": 0.002,
+                     "modelUsage": {"claude-haiku-4-5-20251001": {}}}))
+                return ae.finish_judge(run_dir, plan, arm, 0)
+
+            record = answer([])
+            self.assertEqual((record["tangents"], record["cost_usd"]), (None, 0.002))
+            self.assertIn("labelled none of the 1 assistant turns", record["error"])
+            record = answer([{"turn": 0, "label": "wrong_path", "rationale": "r"}])
+            self.assertEqual((record["tangents"], record["error"], record["model"]),
+                             (1, None, "claude-haiku-4-5-20251001"))
+            self.assertEqual(json.loads((out / "judge.json").read_text())["labels"], {"wrong_path": 1})
+
+
 STUB_CLAUDE = textwrap.dedent('''\
     #!{python}
-    import json, os, sys
+    import json, os, re, sys
     if "--version" in sys.argv:
         print("2.1.999 (Claude Code)")
         sys.exit(0)
@@ -247,12 +371,24 @@ STUB_CLAUDE = textwrap.dedent('''\
                               "rules": sorted(os.listdir(rules)) if rules else None,
                               "copy_has_rules": os.path.isdir(".actual/rules"),
                               "token": "ACTUAL_TOKEN" in os.environ}}) + "\\n")
+    if "--tools" in sys.argv:  # the judge: a wrong path on the first turn of an arm with no ADRs
+        project = re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())
+        os.makedirs(os.path.join(os.environ["HOME"], ".claude", "projects", project, "memory"))
+        turns = [int(t) for t in re.findall(r"--- turn (\\d+) \\(assistant\\) ---", prompt)]
+        first_wrong = "'baseline' run" in prompt
+        labels = [{{"turn": t, "label": "wrong_path" if first_wrong and i == 0 else "productive",
+                    "rationale": "step %d" % t}} for i, t in enumerate(turns)]
+        print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(labels),
+                          "duration_ms": 10, "total_cost_usd": 0.01,
+                          "modelUsage": {{"claude-haiku-4-5-20251001": {{}}}}}}))
+        sys.exit(0)
     open("done.txt", "w").write("done\\n")
     n = 2 if os.environ.get("ACTUAL_HOOKS") == "on" else 4
     u = {{"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20}}
     print(json.dumps({{"type": "system", "subtype": "init", "model": "stub-model", "claude_code_version": "2.1.999"}}))
     for i in range(n):
-        print(json.dumps({{"type": "assistant", "message": {{"id": "m%d" % i, "content": [], "usage": u}}}}))
+        text = {{"type": "text", "text": "step %d" % i}}
+        print(json.dumps({{"type": "assistant", "message": {{"id": "m%d" % i, "content": [text], "usage": u}}}}))
         print(json.dumps({{"type": "user", "message": {{"content": [{{"type": "tool_result"}}]}}}}))
     print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
                       "duration_ms": 1000 * n, "total_cost_usd": 0.25 * n}}))
@@ -292,32 +428,73 @@ class PairRun(unittest.TestCase):
             self.assertTrue(started["display"].startswith(".actual/evals/"))
             self.assertEqual((repo / ".actual" / "evals" / ".gitignore").read_text().splitlines()[-1], "*")
             self.assertIn("state: finished", call("wait", str(run_dir), "--seconds", "60"))
+            status = call("status", str(run_dir))
+            self.assertIn("$0.50  0 tangents", status)
+            self.assertIn("$1  1 tangent\n", status)
             out = call("report", str(run_dir))
-            self.assertTrue(out.startswith("Arm A did better: fewer tokens and fewer turns."), out)
-            self.assertIn("Cost $1.50 of the $15 stop.", out)
+            self.assertTrue(out.startswith("Arm A did better: fewer tokens and fewer turns, with fewer tangents."), out)
+            self.assertIn("Cost $1.52 of the $15 stop.", out)
 
             calls = [json.loads(line) for line in (stubs / "calls.jsonl").read_text().splitlines()]
-            by_hooks = {c["hooks"]: c for c in calls}
+            arm_calls = [c for c in calls if "--tools" not in c["argv"]]
+            by_hooks = {c["hooks"]: c for c in arm_calls}
             self.assertEqual(sorted(by_hooks), ["off", "on"])
             self.assertEqual(by_hooks["on"]["rules"], ["db.md"])
             self.assertIsNone(by_hooks["off"]["rules"])
-            for c in calls:
+            for c in arm_calls:
                 self.assertEqual(c["prompt"], "Add a health check endpoint.\n")
                 self.assertFalse(c["copy_has_rules"])
                 self.assertFalse(c["token"])
                 self.assertNotEqual(Path(c["cwd"]).resolve(), repo)
+            judge_calls = [c for c in calls if "--tools" in c["argv"]]
+            self.assertEqual(len(judge_calls), 2)
+            for c in judge_calls:
+                self.assertEqual(c["argv"][c["argv"].index("--model") + 1], "claude-haiku-4-5-20251001")
+                self.assertEqual((c["hooks"], c["token"], c["rules"]), ("off", False, None))
+                self.assertTrue(Path(c["cwd"]).name.startswith("actual-adr-eval-judge-"))
+                self.assertFalse(Path(c["cwd"]).exists())
+                self.assertIn("\n  'Add a health check endpoint.'\n", c["prompt"])
+            self.assertEqual([p.name for p in (home / ".claude" / "projects").iterdir() if "judge" in p.name], [])
 
             results = json.loads((run_dir / "results.json").read_text())
             arm_a, arm_b = results["arms"]["A"], results["arms"]["B"]
-            self.assertEqual((arm_a["turns"], arm_a["tokens"], arm_a["time_ms"]), (4, 270, 2000))
-            self.assertEqual((arm_b["turns"], arm_b["tokens"]), (8, 540))
+            self.assertEqual((arm_a["turns"], arm_a["tokens"], arm_a["time_ms"], arm_a["tangents"]), (4, 270, 2000, 0))
+            self.assertEqual((arm_b["turns"], arm_b["tokens"], arm_b["tangents"]), (8, 540, 1))
             self.assertEqual(results["verdict"]["winner"], "A")
             self.assertEqual(results["files_changed"], {"a1": 1, "b1": 1})
+            self.assertEqual([p["cost_usd"] for p in results["pairs"]], [1.52])
+            self.assertEqual(json.loads((run_dir / "arms" / "b1" / "judge.json").read_text())["turns"][0],
+                             {"turn": 0, "label": "wrong_path", "rationale": "step 0"})
             report = (run_dir / "report.md").read_text()
             self.assertIn("| Tokens | 270 | 540 | −50% |", report)
+            self.assertIn("| Tangents | 0 | 1 | 1 fewer |", report)
+            self.assertIn("- **Arm B, turn 0, wrong path:** step 0", report)
+            self.assertIn("Assistant turns it labelled: a1 2 of 2, b1 4 of 4.", report)
             self.assertIn("+done", (run_dir / "arms" / "a1" / "diff.patch").read_text())
             scratch = json.loads((run_dir / "run.json").read_text())["scratch"]
             self.assertFalse(Path(scratch).exists())
+
+
+class Progress(unittest.TestCase):
+    def test_a_finished_arm_shows_judging_then_its_tangents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            plan = {"runs": 1, "stop_per_pair_usd": 15.0,
+                    "arms": [{"label": "A", "kind": "rules", "display": ".actual/rules"},
+                             {"label": "B", "kind": "none", "display": "no ADRs"}]}
+            ae.write_json(run_dir / "run.json", {"plan": plan, "arm_ids": ["a1", "b1"]})
+            for arm_id, label in (("a1", "A"), ("b1", "B")):
+                (run_dir / "arms" / arm_id).mkdir(parents=True)
+                ae.write_json(run_dir / "arms" / arm_id / "arm.json", {"id": arm_id, "label": label, "run": 1})
+                lines = [assistant("m1", [TEXT], usage(1)), result()]
+                (run_dir / "arms" / arm_id / "stream.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+            ae.write_json(run_dir / "arms" / "b1" / "judge.json", {"tangents": 2, "error": None})
+            arms = {"a1": {"state": "finished", "judge": "running"}, "b1": {"state": "finished", "judge": "done"}}
+            ae.write_json(run_dir / "state.json", {"state": "running", "supervisor_pid": os.getpid(), "arms": arms})
+            _, block = ae.progress_block(run_dir)
+            self.assertIn("$0.50  judging", block)
+            self.assertIn("$0.50  2 tangents", block)
+            self.assertTrue(block.endswith("state: running"))
 
 
 class Python39(unittest.TestCase):

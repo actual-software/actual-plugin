@@ -5,9 +5,9 @@ description: >-
   twice, once per arm, each in its own scratch copy of the repository with
   the actual CLI signed out, where one arm gets an ADR set (this
   repository's .actual/rules or another folder of rule files) and the other
-  a second set or no ADRs. Reports which arm did better on tokens, turns
-  and time, counted the way Actual's published demo figures were, with each
-  arm's cost, after showing the estimate and asking before anything runs,
+  a second set or no ADRs. Reports which arm did better on tokens, turns,
+  time and tangents, counted the way Actual's published demo figures were,
+  with each arm's cost, after showing the estimate and asking before anything runs,
   and saves report.md under .actual/evals/. Use when asked whether ADRs
   help an agent with a task, to compare two ADR sets or a rewording, to A/B
   test or eval ADRs, or to measure ADRs against none. Don't use it to check
@@ -75,7 +75,7 @@ python3 "$EVAL" start --repo . --a <…> --b <…> --task-file <file> --runs <1|
 python3 "$EVAL" wait <run_dir> --seconds 240
 ```
 
-Each `wait` prints one progress block: a line per arm with its turns, tokens and time so far, the cost of the arms that finished, and last a `state:` line. Pass the block on as it is, and run `wait` again until that line reads `state: finished`, `state: stopped` or `state: interrupted`. The arms keep running if this session ends: `status <run_dir>` shows where they are, and `report <run_dir>` reports on them later. `stop <run_dir>` ends a run early.
+Each `wait` prints one progress block: a line per arm with its turns, tokens and time so far, the cost of the arms that finished, and last a `state:` line. Once an arm finishes, a judge model reads its transcript, so its line reads `judging` for a minute or so and then gives its tangents. Pass the block on as it is, and run `wait` again until that line reads `state: finished`, `state: stopped` or `state: interrupted`. The arms keep running if this session ends: `status <run_dir>` shows where they are, and `report <run_dir>` reports on them later. `stop <run_dir>` ends a run early.
 
 ## Report
 
@@ -83,7 +83,7 @@ Each `wait` prints one progress block: a line per arm with its turns, tokens and
 python3 "$EVAL" report <run_dir>
 ```
 
-It writes `report.md`, `results.json` and each arm's `diff.patch` into the run folder under `.actual/evals/`, removes the scratch copies and prints a summary. Show that summary as it is, verdict first: which arm did better, "No clear difference", or "No verdict" when an arm didn't finish. Add no verdict of your own. T4 shows how directly each arm worked, not whether it got the task right, so offer to read the two diffs with the person when they want to know which change is right. A verdict from one run per arm is a first read; suggest three runs per arm before anyone quotes it.
+It writes `report.md`, `results.json` and each arm's `diff.patch` into the run folder under `.actual/evals/`, removes the scratch copies and prints a summary. A finished arm whose judge never ran, such as after an interrupted run, is judged first, which takes a minute or so. Show that summary as it is, verdict first: which arm did better, "No clear difference", or "No verdict" when an arm didn't finish. Add no verdict of your own. T4 shows how directly each arm worked, not whether it got the task right, so offer to read the two diffs with the person when they want to know which change is right. `report.md` lists each tangent with the judge's reason. A verdict from one run per arm is a first read; suggest three runs per arm before anyone quotes it.
 
 ## What each arm gets
 
@@ -95,7 +95,7 @@ It writes `report.md`, `results.json` and each arm's `diff.patch` into the run f
 
 ## How it's counted
 
-The T4 numbers count the way Actual's demo bakeoff counted them, so results sit beside its published figures. Tokens are input, output, cache reads and cache writes over the arm's messages, subagents included. Turns are the arm's assistant messages plus its user lines, which are tool results and subagent prompts. Time is Claude Code's own duration for the run, and cost its own figure at API prices. Tangents, the turns a judge model labels a wrong path or a broken convention, aren't counted yet. An arm did better when it used fewer tokens and fewer turns than the other with no more tangents, each change rounded to a whole percent first; anything else reads "No clear difference". With three runs per arm, each arm's medians are compared. The plugin's checks in an arm with ADRs call a model too; those calls aren't in the cost, and the report gives their count.
+The T4 numbers count the way Actual's demo bakeoff counted them, so results sit beside its published figures. Tokens are input, output, cache reads and cache writes over the arm's messages, subagents included. Turns are the arm's assistant messages plus its user lines, which are tool results and subagent prompts. Time is Claude Code's own duration for the run, and cost its own figure at API prices. Tangents are the assistant turns the bakeoff's judge labels a wrong path or a broken convention: once an arm finishes, Claude Haiku 4.5 reads its transcript in one call with no tools and labels every assistant turn with the bakeoff's rubric, told whether the arm had ADRs. An arm did better when it used fewer tokens and fewer turns than the other with no more tangents, each change rounded to a whole percent first; anything else reads "No clear difference". With three runs per arm, each arm's medians are compared. The judge's calls cost a few cents an arm and are in the run's cost. The plugin's checks in an arm with ADRs call a model too; those calls aren't in the cost, and the report gives their count.
 
 ## Requirements
 
