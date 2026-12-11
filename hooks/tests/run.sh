@@ -1164,6 +1164,21 @@ else
   fail "CLI usage error must fail open" "status=$st decision=$(stop_decision) stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
 fi
 
+# CLICOLOR_FORCE in the user's environment makes clap color its errors even into
+# the hooks' stderr file, so "error: " would start with an escape code: the usage
+# error would read as a deny, and a Stop would block at every turn's end. The
+# notice must still fail open, in plain text and as valid JSON.
+for gate in plan-gate impl-gate; do
+  if [ "$gate" = plan-gate ]; then payload="${RESOLVED}/pretooluse-plan-file.json"; else payload="${RESOLVED}/stop-turn.json"; fi
+  st=$(run_hook "${HOOKS_DIR}/${gate}.sh" "$payload" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=usage-error CLICOLOR_FORCE=1)
+  if [ "$st" = "0" ] && grep -q "rejected its invocation: error: invalid value" "${WORK}/out" \
+     && ! grep -q $'\033' "${WORK}/out" && jq -e . "${WORK}/out" >/dev/null 2>&1; then
+    pass "${gate}: a CLI usage error under CLICOLOR_FORCE=1 still fails open, in plain text"
+  else
+    fail "${gate}: a CLI usage error under CLICOLOR_FORCE=1 must fail open" "status=$st stdout=$(cat -v "${WORK}/out") stderr=$(cat -v "${WORK}/err")"
+  fi
+done
+
 st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=emit-allow)
 if [ "$st" = "0" ] && [ "$(stop_decision)" = "none" ]; then
   pass "CLI allow verdict is not forwarded (never forces continuation)"

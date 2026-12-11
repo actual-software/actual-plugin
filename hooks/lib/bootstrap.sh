@@ -22,6 +22,15 @@
 
 set -uo pipefail
 
+# The hooks read what the CLI writes as plain text, and its output never reaches a
+# terminal. CLICOLOR_FORCE in the user's environment would color it anyway: clap
+# then starts a usage error with an escape code rather than "error: ", so
+# is_cli_usage_error reads it as a deny and a Stop blocks at every turn's end.
+# NO_COLOR outranks CLICOLOR_FORCE in clap but not in the console crate, so drop
+# CLICOLOR_FORCE as well. Only the hooks' own processes see this.
+unset CLICOLOR_FORCE
+export NO_COLOR=1
+
 # --- Host: Claude Code or Codex ---
 #
 # The same scripts serve both agents. hooks/hooks.json (Claude Code) runs them
