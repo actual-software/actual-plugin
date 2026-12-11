@@ -90,7 +90,8 @@ It writes `report.md`, `results.json` and each arm's `diff.patch` into the run f
 - **A scratch copy** of the repository's last commit, in the system's temporary folder outside the repository, with `docs/adr/` and every `.actual/rules/` removed so the arm's only ADRs are its own. Agent instruction files such as `CLAUDE.md` stay, the same in both arms.
 - **The plugin, set by its own switches.** An arm with ADRs gets a copy of its folder's rule files through `ACTUAL_RULES_DIR`; an arm with none gets `ACTUAL_HOOKS=off`.
 - **The Actual CLI, signed out,** in a config folder of its own: no sign-in, no telemetry, no rule-file refresh, no update check, and an address for Actual AI where nothing listens.
-- **Claude Code without the person's own setup:** no user settings, hooks, plugins, MCP servers or user `CLAUDE.md`, no web or skill tools, its permission checks off inside the copy, and a git identity of its own. It keeps the person's Claude sign-in.
+- **Claude Code without the person's own setup:** no user settings, hooks, plugins, MCP servers or user `CLAUDE.md`, no web or skill tools, and a git identity of its own. It keeps the person's Claude sign-in.
+- **No permission prompts.** Claude Code's permission checks are off in each arm, so it carries out every tool call without asking, commands included. The copy is its working folder, not a sandbox: a command can reach the rest of the machine, so suggest an eval only for a task the person would let an agent do unattended.
 - **A stop:** half the pair's stop each, and 40 minutes.
 
 ## How it's counted
