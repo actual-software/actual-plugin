@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The plugin now updates only to published releases, so every copy of a version is the same and each update comes with its release notes. You don't need to do anything: the install commands are the same, and your current install keeps working and updates to the next release. See [Install the plugin](https://docs.actual.ai/install-plugin)
+
 ## [3.7.9] - 2026-12-11
 
 ### Changed

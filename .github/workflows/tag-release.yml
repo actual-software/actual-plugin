@@ -1,12 +1,14 @@
 name: Tag Release
 
-# Merging a version bump to main is the release: this tags the merged commit
-# v<version>, and the tag starts release.yml. The tag is created with the
-# release GitHub App's token because a tag created with GITHUB_TOKEN would not
-# start another workflow, and because a tag ruleset can name that app as the
-# only actor allowed to create v* tags. The app's key lives only in the
-# release-tag environment, which runs on main alone, so a workflow on another
-# branch can't read it and tag a commit of its choosing.
+# Merging a release pull request (a version bump) to main tags the merged
+# commit v<version>, and the tag starts release.yml. People get the release
+# once a pin pull request moves .claude-plugin/marketplace.json to the tag.
+# The tag is created with the release GitHub App's token because a tag
+# created with GITHUB_TOKEN would not start another workflow, and because a
+# tag ruleset can name that app as the only actor allowed to create v* tags.
+# The app's key lives only in the release-tag environment, which runs on main
+# alone, so a workflow on another branch can't read it and tag a commit of its
+# choosing.
 on:
   push:
     branches: [main]
