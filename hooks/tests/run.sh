@@ -12,6 +12,12 @@
 
 set -uo pipefail
 
+# Check required test dependencies before running the harness.
+if ! command -v jq >/dev/null 2>&1; then
+  printf 'Error: jq is required to run the hook tests. Please install jq and try again.\n' >&2
+  exit 1
+fi
+
 TESTS_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 HOOKS_DIR=$(cd -- "${TESTS_DIR}/.." && pwd)
 FIXTURES="${TESTS_DIR}/fixtures"
@@ -2240,6 +2246,46 @@ else
        "process.run sites=$SPAWNS allowed=$ALLOWED check-override argv=$DIALOG_ARGV whoami argv=$DIALOG_WHOAMI other argv/\$ in override-dialog.js=$DIALOG_OTHER"
 fi
 
+# The check above counts `$.process.run(argv, init)` sites but not where their
+# argv comes from, so a call site that took its argv from any other function
+# would still pass. Pin it: each such site must take `{ argv, init }`, on the
+# line just before, from one of override-dialog.js's builders, and each
+# builder must feed exactly one site. Blank and comment-only lines between the
+# two don't count; a line that has code after a `*/` does. The builder line
+# must be that one statement with plain arguments, and the site's line may name
+# argv and init only in the call, so neither line can change them on the side.
+# Each builder name must come from the plain import list from
+# ./override-dialog.js and appear nowhere else, so no alias or local function
+# can stand in for it. This reads register.js itself, since $MOD_CODE drops a
+# `/* ... */ code` line whole.
+BUILDER_SITES=$(awk '
+  NF == 0 { next }
+  /^[[:space:]]*(\/\/|\*|\/\*)/ && !/\*\/[[:space:]]*[^[:space:]]/ { next }
+  { r = $0; uses += gsub(/(^|[^[:alnum:]_$])(overrideCall|blockingCall|whoamiCall)([^[:alnum:]_$]|$)/, "", r) }
+  /^import \{[[:space:]]*$/ { inblk = 1; block = "" }
+  inblk && /^[[:space:]]*(overrideCall|blockingCall|whoamiCall),[[:space:]]*$/ { n = $0; gsub(/[[:space:],]/, "", n); block = block " " n }
+  /^\} from .\.\/override-dialog\.js.;[[:space:]]*$/ { k = split(block, a, " "); for (i = 1; i <= k; i++) print "import:" a[i] }
+  /^\}/ { inblk = 0 }
+  /\$\.process\.run\(argv, init\)/ {
+    b = "UNPINNED"
+    r = $0
+    names = gsub(/(^|[^[:alnum:]_$])(argv|init)([^[:alnum:]_$]|$)/, "", r)
+    if (names == 2 && prev ~ /^[[:space:]]*const \{ argv, init \} = (overrideCall|blockingCall|whoamiCall)\([[:alnum:]_$, ]*\);[[:space:]]*$/) {
+      b = prev; sub(/^.*= /, "", b); sub(/\(.*/, "", b)
+    }
+    print b
+  }
+  { prev = $0 }
+  END { print "uses=" uses }
+' "${HOOKS_DIR}/register.js" | LC_ALL=C sort | tr '\n' ' ')
+WANT_BUILDERS="blockingCall import:blockingCall import:overrideCall import:whoamiCall overrideCall uses=6 whoamiCall "
+if [ "$BUILDER_SITES" = "$WANT_BUILDERS" ]; then
+  pass "each process.run(argv, init) takes its argv from its own override-dialog.js builder"
+else
+  fail "a process.run(argv, init) site takes its argv from somewhere other than a pinned builder" \
+       "got: ${BUILDER_SITES:-none}(want $WANT_BUILDERS)"
+fi
+
 # Both briefing paths must forward --rules-dir, or they land on different
 # brief-memory keys (session_id + agent_id + rules_dir) and one read briefs
 # twice -- and in a monorepo the mod governs against the wrong rule set.
@@ -2282,6 +2328,17 @@ cp "${TESTS_DIR}/bin/actual" "$L/pnpm/global/v11/3f2a/node_modules/@actualai/act
 printf '#!/bin/sh\nexec node "$basedir/../global/v11/3f2a/node_modules/@actualai/actual/bin/actual.js" "$@"\n' > "$L/pnpm/bin/actual"
 chmod +x "$L/pnpm/bin/actual"
 mkdir -p "$L/cargo/bin"; cp "${TESTS_DIR}/bin/actual" "$L/cargo/bin/actual"
+# Links of the user's own in front of those (#180): absolute, and a relative
+# one three hops from bun's package through a folder whose name has a space.
+mkdir -p "$L/chain-brew" "$L/chain-pnpm" "$L/chain-cargo" "$L/my links" "$L/user bin"
+ln -s "$L/brew/bin/actual" "$L/chain-brew/actual"
+ln -s "$L/pnpm/bin/actual" "$L/chain-pnpm/actual"
+ln -s "$L/cargo/bin/actual" "$L/chain-cargo/actual"
+ln -s "$L/bun/.bun/bin/actual" "$L/user bin/actual"
+ln -s "../user bin/actual" "$L/my links/actual"
+# npm's own platform package, where a global install puts the native binary.
+NPM_NATIVE="$L/npm/lib/node_modules/@actualai/actual/node_modules/@actualai/actual-linux-x64/bin"
+mkdir -p "$NPM_NATIVE"; cp "${TESTS_DIR}/bin/actual" "$NPM_NATIVE/actual"
 # A release build downloaded by hand: a plain file that says so itself.
 mkdir -p "$L/download/bin"
 printf '#!/usr/bin/env bash\nACTUAL_TEST_UPGRADE_COMMAND="actual self-update" exec "%s" "$@"\n' "${TESTS_DIR}/bin/actual" > "$L/download/bin/actual"
@@ -2293,8 +2350,14 @@ npm|$L/npm/bin|Upgrade it with \"npm install -g @actualai/actual@latest\"|Reinst
 bun|$L/bun/.bun/bin|Upgrade it with \"bun add -g @actualai/actual@latest\"|Reinstall it with \"bun add -g @actualai/actual\"
 bun, global directory in home|$L/bunhome/.bun/bin|Upgrade it with \"bun add -g @actualai/actual@latest\"|Reinstall it with \"bun add -g @actualai/actual\"
 pnpm|$L/pnpm/bin|Upgrade it with \"pnpm add -g '@actualai/actual@>=${min}'\"|Reinstall it with \"pnpm add -g @actualai/actual\"
+brew, through a link to its link|$L/chain-brew|Upgrade it with \"brew update && brew upgrade actual-software/actual/actual\"|Reinstall it with \"brew reinstall actual-software/actual/actual\"
+brew, its Cellar folder on PATH|$L/brew/Cellar/actual/0.19.0/bin|Upgrade it with \"brew update && brew upgrade actual-software/actual/actual\"|Reinstall it with \"brew reinstall actual-software/actual/actual\"
+npm, its platform package folder on PATH|$NPM_NATIVE|Upgrade it with \"npm install -g @actualai/actual@latest\"|Reinstall it with \"npm install -g @actualai/actual\"
+bun, three links away through a folder with a space|$L/my links|Upgrade it with \"bun add -g @actualai/actual@latest\"|Reinstall it with \"bun add -g @actualai/actual\"
+pnpm, through a link to its launcher|$L/chain-pnpm|Upgrade it with \"pnpm add -g '@actualai/actual@>=${min}'\"|Reinstall it with \"pnpm add -g @actualai/actual\"
 downloaded release build|$L/download/bin|Upgrade it with \"actual self-update\"|Reinstall it the way you installed it, with \"brew reinstall actual-software/actual/actual\" or \"npm install -g @actualai/actual\"
-anything else|$L/cargo/bin|Upgrade it the way you installed it, with \"brew update && brew upgrade actual-software/actual/actual\" or \"npm install -g @actualai/actual@latest\"|Reinstall it the way you installed it, with \"brew reinstall actual-software/actual/actual\" or \"npm install -g @actualai/actual\""
+anything else|$L/cargo/bin|Upgrade it the way you installed it, with \"brew update && brew upgrade actual-software/actual/actual\" or \"npm install -g @actualai/actual@latest\"|Reinstall it the way you installed it, with \"brew reinstall actual-software/actual/actual\" or \"npm install -g @actualai/actual\"
+a link to anything else|$L/chain-cargo|Upgrade it the way you installed it, with \"brew update && brew upgrade actual-software/actual/actual\" or \"npm install -g @actualai/actual@latest\"|Reinstall it the way you installed it, with \"brew reinstall actual-software/actual/actual\" or \"npm install -g @actualai/actual\""
 while IFS='|' read -r name dir upgrade reinstall; do
   got=$(advice_in "$dir")
   if [ "$got" = "${upgrade}|${reinstall}" ]; then pass "advice for ${name} names its command"; else fail "advice for ${name}" "got=$got"; fi
@@ -3766,6 +3829,49 @@ if [ "$(prompt_context | grep -c 'wrote 1 rule file')" = 1 ]; then
   pass "the same news kept three times and seen once more is said once"
 else
   fail "repeated news was not said once" "$(prompt_context)"
+fi
+# At most 20 reports wait for one checkout. Which one a full queue turns away
+# is left open; only the count is pinned. Seeded reports carry fixed times a
+# minute apart, long before any a hook writes, so nothing here reads the clock.
+news_dir() { find "${WORK}/cache" -type d -name 'adr-refresh-news-*' | head -n 1; }
+seed_news() { # dir, id, message, touch -t time
+  printf '{\n  "message": "%s",\n  "problems": []\n}\n' "$3" > "$1/report.$2"
+  touch -t "$4" "$1/report.$2"
+}
+for waiting in 19 20; do
+  rm -rf "${WORK}/cache"
+  KEEP_CACHE=1 run_hook "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/posttooluse-read-governed.json" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=news >/dev/null
+  dir=$(news_dir)
+  i=1
+  while [ -n "$dir" ] && [ "$i" -lt "$waiting" ]; do
+    seed_news "$dir" "seed$i" "Old news $i." "2026010110$(printf '%02d' "$i")"
+    i=$((i + 1))
+  done
+  KEEP_CACHE=1 run_hook "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/posttooluse-read-governed.json" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=news >/dev/null
+  kept=$([ -n "$dir" ] && find "$dir" -name 'report.*' | wc -l | tr -d ' ')
+  if [ "$kept" = 20 ]; then
+    pass "${waiting} reports waiting, one more kept: 20 wait for the next prompt"
+  else
+    fail "${waiting} reports waiting and one more kept should leave 20" "dir=${dir} kept=${kept}"
+  fi
+done
+# Waiting reports reach the agent oldest first, whatever their names, and the
+# prompt's own refresh comes last.
+rm -rf "${WORK}/cache"
+KEEP_CACHE=1 run_hook "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/posttooluse-read-governed.json" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=news >/dev/null
+dir=$(news_dir)
+if [ -n "$dir" ]; then
+  rm -f "$dir"/report.*
+  seed_news "$dir" a "Newest waiting news." 202601011030
+  seed_news "$dir" b "Oldest waiting news." 202601011010
+  seed_news "$dir" c "Middle waiting news." 202601011020
+fi
+KEEP_CACHE=1 run_hook "${HOOKS_DIR}/turn-start.sh" "$TS_PAYLOAD" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=news >/dev/null
+order=$(prompt_context | grep -oE '(Oldest|Middle|Newest) waiting news|wrote 1 rule file' | tr '\n' ',')
+if [ -n "$dir" ] && [ "$order" = "Oldest waiting news,Middle waiting news,Newest waiting news,wrote 1 rule file," ]; then
+  pass "waiting news reaches the prompt oldest first, not by name, and the prompt's own refresh comes last"
+else
+  fail "waiting news was not handed on oldest first with the prompt's own last" "dir=${dir} order=${order}"
 fi
 # A report claimed by a hook that died before reading it waits for the next
 # prompt again; one whose hook still runs is left to it.

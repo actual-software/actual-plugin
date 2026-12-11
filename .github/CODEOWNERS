@@ -10,5 +10,9 @@
 /.github/workflows/ @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum
 /.github/dependabot.yml @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum
 
+# The secret scan reads these, and either one can hide a finding from it.
+/.gitleaks.toml @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum
+/.gitleaksignore @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum
+
 # Changing who owns what needs a review too.
 /.github/CODEOWNERS @austinborn @backlineint @benw5483 @audiojak @davidmiuraactualai @max-winderbaum

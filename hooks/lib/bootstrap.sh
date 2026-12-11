@@ -1028,7 +1028,7 @@ install_advice() {
 # npm, bun or pnpm; else download for a release build no package manager owns,
 # which `actual self-update` replaces, as the CLI itself reports it
 # (cli_reports_download); or nothing (status 1) for anything else. Homebrew, npm and
-# bun link bin/actual into the package (one readlink); bun's node_modules sits
+# bun link bin/actual into the package; bun's node_modules sits
 # beside its bun.lock (or bun.lockb) wherever its global directory is; pnpm's
 # bin holds a script that runs the package from its global directory. bun's
 # rule is the one actual-cli's Channel::of_executable (src/update_check.rs)
@@ -1055,21 +1055,22 @@ cli_reports_download() {
     && [ "${out#*\"upgrade_command\":\"actualself-update\"}" != "$out" ]
 }
 
-# cli_install_method, from the PATH entry alone.
+# cli_install_method, from the PATH entry alone. The entry and each link it
+# leads through are matched in turn, so a link of the user's own in front of
+# the tool's (~/.local/bin/actual to ~/.bun/bin/actual) still names the tool.
+# Only links on the file itself are followed, one readlink at a time, since
+# macOS before 12.3 has no readlink -f; unlike the CLI's canonicalize, a link
+# on a folder above it isn't. The 40-hop limit only ends a loop, which
+# command -v already skips.
 cli_install_method_from_path() {
-  local bin target modules
-  bin=$(command -v actual 2>/dev/null) || return 1
-  if [ -L "$bin" ]; then
-    target=$(readlink "$bin") || return 1
-    case "$target" in
-      /*) ;;
-      *) target="${bin%/*}/${target}" ;;
-    esac
-    case "$target" in
+  local path target modules hops=0
+  path=$(command -v actual 2>/dev/null) || return 1
+  while :; do
+    case "$path" in
       */Cellar/actual/*) printf 'brew'; return 0 ;;
       */node_modules/@actualai/actual/*)
         # The outermost node_modules, and the folder that holds it.
-        modules=${target%%/node_modules/*}
+        modules=${path%%/node_modules/*}
         if [ -e "${modules}/bun.lock" ] || [ -e "${modules}/bun.lockb" ]; then
           printf 'bun'
         else
@@ -1078,9 +1079,15 @@ cli_install_method_from_path() {
         return 0
         ;;
     esac
-    return 1
-  fi
-  if [ -f "$bin" ] && grep -q '/global/.*/node_modules/@actualai/actual/' "$bin" 2>/dev/null; then
+    [ -L "$path" ] && [ "$hops" -lt 40 ] || break
+    target=$(readlink "$path") || return 1
+    case "$target" in
+      /*) path=$target ;;
+      *) path="${path%/*}/${target}" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  if [ -f "$path" ] && grep -q '/global/.*/node_modules/@actualai/actual/' "$path" 2>/dev/null; then
     printf 'pnpm'
     return 0
   fi
