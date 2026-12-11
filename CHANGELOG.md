@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- A long Claude Code session with many `/clear`s or forks no longer keeps using more memory: `/rules-brief` keeps the reads of your 20 most recently used sessions since you started Claude Code. A `/resume` to an older session shows no reads in the pane; briefing itself is unchanged. Thanks @Habieeb (#185). See [Rule briefs](https://docs.actual.ai/guides/rule-briefs)
+
 ### Fixed
 - The actual skill now explains the errors from actual CLI 0.21.0 it was missing, such as an argument error, a `--repo` that names no connected repository, an `ACTUAL_TOKEN` the CLI won't use and `actual self-update` refusing to run, with each one's exit code and fix. It says which exit codes vary and which errors are findings rather than failures, such as `actual plan-check` finding a conflict, and says which CLI version it covers. Reported by @Habieeb (#184). See [The actual skill](https://docs.actual.ai/plugin/skills/actual)
 - Choosing "Fix it" when a check blocks your changes now gets them fixed, even if you told Claude earlier in the session to build it exactly as asked. Before, Claude kept your code as it was and the check blocked it again. If Claude isn't sure you chose "Fix it", it now asks you. Reported by @Shweta488 (#167). See [Overrides](https://docs.actual.ai/guides/overrides)

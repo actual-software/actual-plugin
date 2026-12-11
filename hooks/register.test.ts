@@ -75,7 +75,7 @@ function harness(
     rejectHelp?: (n: number) => boolean;
     // $.session.id. Default 'sess-1'. A test that asserts a once-per-session
     // message names its own, so no other test's announcement can have spent it.
-    sessionId?: string;
+    sessionId?: string | (() => string);
     // `process.run` rejects instead of returning, as it does past `timeoutMs`.
     // Receives the brief spawn's 1-based ordinal; return true to reject it.
     rejectBrief?: (n: number) => boolean;
@@ -102,7 +102,9 @@ function harness(
   let shellDir = opts.cwd ?? '/repo';
   on('session.cwd', async () => ({ value: shellDir }));
   on('session.root', async () => ({ value: opts.root ?? '/repo' }));
-  on('session.id', async () => ({ value: opts.sessionId ?? 'sess-1' }));
+  on('session.id', async () => ({
+    value: (typeof opts.sessionId === 'function' ? opts.sessionId() : opts.sessionId) ?? 'sess-1',
+  }));
   on('session.usage', async () => ({
     value: { context: { tokens: 1000, window: 200000, percent: 1 } },
   }));
@@ -1224,6 +1226,39 @@ test('a no-brief token the mod has never seen is quiet, not an error', async (fi
   expect(drawn).toContain('no brief: constructor');
   expect(drawn).not.toContain('[object');
   expect(drawn).not.toContain('function Object');
+});
+
+test('the pane keeps the 20 sessions used most recently, the current one always among them', async (fire: any, on: any) => {
+  // Each /clear or fork starts a new session id in the same process. Keeping
+  // every one of them grew without bound (#185); dropping them all would empty
+  // the pane after a /resume back to an earlier session.
+  let session = 'lru-a';
+  harness(on, { sessionId: () => session });
+  on('ui.render', async () => ({ type: 'engine', ref: 1 }));
+  const pane = () => drawnText(fire, 'Pane', 'rules-brief', { bodyColumns: 90 });
+  const readIn = async (id: string) => {
+    session = id;
+    await fire.tool.call({ tool: 'Bash', command: `cat src/${id}.ts`, tool_use_id: `${id}_1` });
+  };
+
+  await readIn('lru-a');
+  for (let i = 1; i <= 19; i++) await readIn(`lru-${i}`);
+  // Opening the pane in a fresh session takes no slot.
+  session = 'lru-empty';
+  expect(await pane()).toContain('No reads to show for this session.');
+  // Twenty sessions: the first is still there, and returning to it makes it
+  // the most recent.
+  session = 'lru-a';
+  expect(await pane()).toContain('lru-a.ts');
+
+  // A twenty-first evicts the session used longest ago, which is now lru-1.
+  await readIn('lru-new');
+  session = 'lru-1';
+  expect(await pane()).toContain('No reads to show for this session.');
+  session = 'lru-a';
+  expect(await pane()).toContain('lru-a.ts');
+  session = 'lru-new';
+  expect(await pane()).toContain('lru-new.ts');
 });
 
 test('a brief of one rule counts it in the singular, in the line and the pane', async (fire: any, on: any) => {

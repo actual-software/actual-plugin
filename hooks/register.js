@@ -333,14 +333,19 @@ const isUnrecognised = (reason) => !KNOWN_REASONS.has(reason);
 const budgetAnnounced = new Set();
 const v2Announced = new Set();
 
+// Earlier sessions' records are kept so a /resume back to one still lists its
+// reads, but only for the sessions used most recently: each /clear or fork
+// starts a session with a new id in the same process, and nothing else ever
+// drops one. Each lookup moves its session to the end, so the first key is
+// always the session used longest ago, never the current one.
+const MAX_OUTCOME_SESSIONS = 20;
 const outcomes = new Map();
 
 function outcomesFor(sessionId) {
-  let own = outcomes.get(sessionId);
-  if (!own) {
-    own = new Map();
-    outcomes.set(sessionId, own);
-  }
+  const own = outcomes.get(sessionId) ?? new Map();
+  outcomes.delete(sessionId);
+  outcomes.set(sessionId, own);
+  if (outcomes.size > MAX_OUTCOME_SESSIONS) outcomes.delete(outcomes.keys().next().value);
   return own;
 }
 
@@ -1286,9 +1291,11 @@ async function announce($, options) {
 // explained.
 function paneRows(elements, sessionId) {
   const { Box, Text } = elements;
-  const rows = [...outcomesFor(sessionId).entries()];
+  // Only a session with records counts as used: opening the pane in a fresh
+  // one would otherwise take a slot from a session that has reads.
+  const rows = outcomes.has(sessionId) ? [...outcomesFor(sessionId).entries()] : [];
   if (rows.length === 0) {
-    return [Text({ dimColor: true, children: ['No reads yet in this session.'] })];
+    return [Text({ dimColor: true, children: ['No reads to show for this session.'] })];
   }
   return rows.slice(-40).map(([id, record], i) => {
     const files = (record.files ?? []).map((f) => f.split('/').pop()).join(', ');
