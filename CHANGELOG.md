@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.9] - 2026-12-11
+
 ### Changed
 - A long Claude Code session with many `/clear`s or forks no longer keeps using more memory: `/rules-brief` keeps the reads of your 20 most recently used sessions since you started Claude Code. A `/resume` to an older session shows no reads in the pane; briefing itself is unchanged. Thanks @Habieeb (#185). See [Rule briefs](https://docs.actual.ai/guides/rule-briefs)
 
