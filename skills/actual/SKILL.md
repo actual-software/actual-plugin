@@ -204,7 +204,7 @@ Signed out, `publish` sets a file's status to accepted once it passes the save c
 
 Signed in, `publish` makes a draft govern and `unpublish` moves an active decision back to draft. `delete` archives an active decision or a draft, as Delete does in the web app, and `restore` returns an archived one to the list it came from; nothing deletes permanently. `accept` and `reject` act on a suggestion, either a new decision or a suggested change to an active one, and `reject` needs `--reason`, up to 10,000 characters. Each command reads the decision's state first and sends nothing when the state doesn't allow the change (exit `3`). A grouped draft can't be published yet, and a grouped decision can't be restored yet. The next `actual adr refresh` brings the repository's rule files in step with the change, and for a repository connected to GitHub, Actual AI's sync pull request writes the same files. `--json`: `success` and `adr_id`, plus `reason_saved` on `reject`.
 
-Exit codes for every `adr` command: `1` a check failed (the save check, a `--policy` or `--level` value that doesn't parse, a blank `update --title` or policy statement, Actual AI's refusal of the content, `adr check`, or `create`'s duplicate refusal), `2` signed out, a command or flag the pathway can't take (such as `create --file`, `create --status draft` or `unpublish` signed out), no access to the decision, no repository in Actual AI could be chosen for the checkout, or a value refused while the command line is read (such as a blank `--reason`), `3` Actual AI unreachable or another API error, no decision with that id, a change the decision's state doesn't allow (such as `update` on a file it can't write back whole), or a `create` whose outcome is unknown, and `5` a local file couldn't be read or written. `references/error-catalog.md` gives each error's message and fix. The CLI's [ADR command reference](https://docs.actual.ai/cli/adr) has the rest.
+Exit codes for every `adr` command: `1` a check failed (the save check, a `--policy` or `--level` value that doesn't parse, a blank `update --title` or policy statement, Actual AI's refusal of the content, `adr check`, or `create`'s duplicate refusal), `2` signed out, a command or flag the pathway can't take (such as `create --file`, `create --status draft` or `unpublish` signed out), no access to the decision, no repository in Actual AI could be chosen for the checkout, or a value refused while the command line is read (such as a blank `--reason`), `3` Actual AI unreachable or another API error, no decision with that id, a change the decision's state doesn't allow (such as `update` on a file it can't write back whole), a `create` whose outcome is unknown, or a grouped `publish` that couldn't confirm the decision is active, and `5` a local file couldn't be read or written. `references/error-catalog.md` gives each error's message and fix. The CLI's [ADR command reference](https://docs.actual.ai/cli/adr) has the rest.
 
 ## Plan- and Implementation-Stage Governance (Claude Code and Codex hooks)
 
@@ -1084,6 +1084,10 @@ Use inline commands instead when checking a single thing (e.g., just `actual aut
 | AdrAccessDenied | 2 | Actual AI refused an `adr` request (HTTP 403) | Run `actual login` again, or get a role that can change decisions |
 | AdrRepoRequired | 2 | No repository in Actual AI could be chosen for the checkout | `actual repo show` says why; `actual repo link <id \| owner/name>` or `--repo owner/name` picks one |
 | AdrPathway | 2 | An `adr` command or flag the signed-out or signed-in pathway can't take | Leave it out, or sign in with `actual login` |
+| InvalidArgument | 2 | "Argument error:": an argument the command can't use | Fix the argument it names; `--help` lists them |
+| RepoNotFound | 2 | `--repo` names no connected repository | Pass one the message lists, or leave `--repo` out |
+| OrgMismatch | 2 | Actual AI refused the request as cross-organization (HTTP 403) | Hand the user the `actual login` the `Fix:` line names |
+| ActualTokenRefused | 2 | `ACTUAL_TOKEN` is set but can't be used | Do what the message says: replace `ACTUAL_TOKEN`, or unset it or `ACTUAL_API_URL`. Never change `ACTUAL_API_URL` or `--api-url` to get the token accepted |
 | CreditBalanceTooLow | 3 | Insufficient API credits | Add credits to account |
 | ApiError | 3 | API request failed | Check API URL, network, credentials |
 | ApiResponseError | 3 | Unexpected API response | Check API status, retry |
@@ -1101,6 +1105,8 @@ Use inline commands instead when checking a single thing (e.g., just `actual aut
 | AdrInvalid | 1 | A decision failed the save check, or a value didn't parse | Fix each reason the message lists |
 | AdrCheckFailed | 1 | `adr check` found failing files, or `create --all` didn't save one | Fix the files the report names |
 | AdrDuplicate | 1 | `create` found a look-alike decision and sent nothing | Update that decision, or `--allow-duplicate` if the user wants both |
+| PlanNotConforming | 1 | Direct `plan-check` ran and a rule conflicts (a finding, not a failure) | Change the plan to follow the rule; an override is the user's choice |
+| ImplNotConforming | 1 | Direct `impl-check` ran and a rule conflicts (a finding, not a failure) | Change the code to follow the rule; an override is the user's choice |
 | IoError | 5 | File I/O failure | Check permissions, disk space |
 | UserCancelled | 4 | User cancelled operation | (intentional) |
 
@@ -1110,11 +1116,13 @@ Use inline commands instead when checking a single thing (e.g., just `actual aut
 
 | Code | Category | Errors |
 |------|----------|--------|
-| 1 | General / runtime | RunnerFailed, RunnerOutputParse, ConfigError, RunnerTimeout, AnalysisEmpty, TailoringValidationError, InternalError, TerminalIOError, AdrInvalid, AdrCheckFailed, AdrDuplicate |
-| 2 | Auth / setup | ClaudeNotFound, ClaudeNotAuthenticated, CodexNotFound, CodexNotAuthenticated, CursorNotFound, ApiKeyMissing, CodexCliModelRequiresApiKey, NotLoggedIn, AdrAccessDenied, AdrRepoRequired, AdrPathway |
-| 3 | Billing / API | CreditBalanceTooLow, ApiError, ApiResponseError, AdrCreateUnconfirmed, AdrNotFound, AdrNotAllowed, AdrNotSaved |
+| 1 | General / runtime, and check findings | RunnerFailed, RunnerOutputParse, ConfigError, RunnerTimeout, AnalysisEmpty, TailoringValidationError, InternalError, TerminalIOError, AdrInvalid, AdrCheckFailed, AdrDuplicate, SelfUpdateFailed, Sec1KeyUnsupported, PlanNotConforming, ImplNotConforming |
+| 2 | Setup, sign-in and arguments | ClaudeNotFound, ClaudeNotAuthenticated, CodexNotFound, CodexNotAuthenticated, CursorNotFound, CursorNotAuthenticated, ApiKeyMissing, CodexCliModelRequiresApiKey, NoRunnerAvailable, NotLoggedIn, AdrAccessDenied, AdrRepoRequired, AdrPathway, ActualTokenRefused, OrgMismatch, NotAvailable (CLI after 0.21.0), InvalidArgument, RepoNotFound, RepoChoice, BugReportChanged, NotInteractive, SelfUpdateRefused |
+| 3 | Billing / API | CreditBalanceTooLow, ApiError, ApiResponseError, ServiceUnavailable, AdrCreateUnconfirmed, AdrNotFound, AdrNotAllowed, AdrNotSaved, AdrPublishUnconfirmed, BugReportNotSent |
 | 4 | User cancelled | UserCancelled |
 | 5 | I/O | IoError |
+| 78 | Unsupported version | No error panel: run `actual self-update` or `actual plugin update`, as the message says |
+| varies | Another program's status | SelfUpdateToolFailed, PluginUpdate, Reported (`actual whoami` signed out exits 2) |
 
 ## Config Quick Reference
 
