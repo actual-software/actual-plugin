@@ -2301,6 +2301,17 @@ cp "${TESTS_DIR}/bin/actual" "$L/pnpm/global/v11/3f2a/node_modules/@actualai/act
 printf '#!/bin/sh\nexec node "$basedir/../global/v11/3f2a/node_modules/@actualai/actual/bin/actual.js" "$@"\n' > "$L/pnpm/bin/actual"
 chmod +x "$L/pnpm/bin/actual"
 mkdir -p "$L/cargo/bin"; cp "${TESTS_DIR}/bin/actual" "$L/cargo/bin/actual"
+# Links of the user's own in front of those (#180): absolute, and a relative
+# one three hops from bun's package through a folder whose name has a space.
+mkdir -p "$L/chain-brew" "$L/chain-pnpm" "$L/chain-cargo" "$L/my links" "$L/user bin"
+ln -s "$L/brew/bin/actual" "$L/chain-brew/actual"
+ln -s "$L/pnpm/bin/actual" "$L/chain-pnpm/actual"
+ln -s "$L/cargo/bin/actual" "$L/chain-cargo/actual"
+ln -s "$L/bun/.bun/bin/actual" "$L/user bin/actual"
+ln -s "../user bin/actual" "$L/my links/actual"
+# npm's own platform package, where a global install puts the native binary.
+NPM_NATIVE="$L/npm/lib/node_modules/@actualai/actual/node_modules/@actualai/actual-linux-x64/bin"
+mkdir -p "$NPM_NATIVE"; cp "${TESTS_DIR}/bin/actual" "$NPM_NATIVE/actual"
 # A release build downloaded by hand: a plain file that says so itself.
 mkdir -p "$L/download/bin"
 printf '#!/usr/bin/env bash\nACTUAL_TEST_UPGRADE_COMMAND="actual self-update" exec "%s" "$@"\n' "${TESTS_DIR}/bin/actual" > "$L/download/bin/actual"
@@ -2312,8 +2323,14 @@ npm|$L/npm/bin|Upgrade it with \"npm install -g @actualai/actual@latest\"|Reinst
 bun|$L/bun/.bun/bin|Upgrade it with \"bun add -g @actualai/actual@latest\"|Reinstall it with \"bun add -g @actualai/actual\"
 bun, global directory in home|$L/bunhome/.bun/bin|Upgrade it with \"bun add -g @actualai/actual@latest\"|Reinstall it with \"bun add -g @actualai/actual\"
 pnpm|$L/pnpm/bin|Upgrade it with \"pnpm add -g '@actualai/actual@>=${min}'\"|Reinstall it with \"pnpm add -g @actualai/actual\"
+brew, through a link to its link|$L/chain-brew|Upgrade it with \"brew update && brew upgrade actual-software/actual/actual\"|Reinstall it with \"brew reinstall actual-software/actual/actual\"
+brew, its Cellar folder on PATH|$L/brew/Cellar/actual/0.19.0/bin|Upgrade it with \"brew update && brew upgrade actual-software/actual/actual\"|Reinstall it with \"brew reinstall actual-software/actual/actual\"
+npm, its platform package folder on PATH|$NPM_NATIVE|Upgrade it with \"npm install -g @actualai/actual@latest\"|Reinstall it with \"npm install -g @actualai/actual\"
+bun, three links away through a folder with a space|$L/my links|Upgrade it with \"bun add -g @actualai/actual@latest\"|Reinstall it with \"bun add -g @actualai/actual\"
+pnpm, through a link to its launcher|$L/chain-pnpm|Upgrade it with \"pnpm add -g '@actualai/actual@>=${min}'\"|Reinstall it with \"pnpm add -g @actualai/actual\"
 downloaded release build|$L/download/bin|Upgrade it with \"actual self-update\"|Reinstall it the way you installed it, with \"brew reinstall actual-software/actual/actual\" or \"npm install -g @actualai/actual\"
-anything else|$L/cargo/bin|Upgrade it the way you installed it, with \"brew update && brew upgrade actual-software/actual/actual\" or \"npm install -g @actualai/actual@latest\"|Reinstall it the way you installed it, with \"brew reinstall actual-software/actual/actual\" or \"npm install -g @actualai/actual\""
+anything else|$L/cargo/bin|Upgrade it the way you installed it, with \"brew update && brew upgrade actual-software/actual/actual\" or \"npm install -g @actualai/actual@latest\"|Reinstall it the way you installed it, with \"brew reinstall actual-software/actual/actual\" or \"npm install -g @actualai/actual\"
+a link to anything else|$L/chain-cargo|Upgrade it the way you installed it, with \"brew update && brew upgrade actual-software/actual/actual\" or \"npm install -g @actualai/actual@latest\"|Reinstall it the way you installed it, with \"brew reinstall actual-software/actual/actual\" or \"npm install -g @actualai/actual\""
 while IFS='|' read -r name dir upgrade reinstall; do
   got=$(advice_in "$dir")
   if [ "$got" = "${upgrade}|${reinstall}" ]; then pass "advice for ${name} names its command"; else fail "advice for ${name}" "got=$got"; fi
