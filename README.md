@@ -162,7 +162,7 @@ bash hooks/tests/run.sh
 CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude plugin test .
 ```
 
-Before you open a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md). A change to what the plugin ships raises the version in both manifests and adds a line to [CHANGELOG.md](CHANGELOG.md); a change to tests or docs needs neither. [AGENTS.md](AGENTS.md) has the same pointers for a coding agent working in the repository.
+Before you open a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md). A change to what the plugin ships adds a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) and leaves the version alone, since a maintainer raises it when releasing; a change to tests or docs needs neither. [AGENTS.md](AGENTS.md) has the same pointers for a coding agent working in the repository.
 
 For changes to the checks themselves, see the [actual CLI](https://github.com/actual-software/actual-cli).
 

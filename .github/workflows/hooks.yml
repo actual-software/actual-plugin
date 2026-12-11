@@ -29,6 +29,9 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          # The tags, so the harness can check the marketplace pin's sha is
+          # the commit its tag names.
+          fetch-depth: 0
       - name: Check harness prerequisites
         run: |
           command -v bash git jq

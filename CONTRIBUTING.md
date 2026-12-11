@@ -16,11 +16,11 @@ Bug reports follow the same steps. Use the [Bug report](https://github.com/actua
 
 We still accept pull requests. If you've already written a fix, open it, and link the issue it solves if there is one; [What happens to your pull request](#what-happens-to-your-pull-request) says how we land it. For anything bigger than a small fix, a Prompt Request first saves you building something we'd ask you to change. We're trying this way of contributing for a couple of months and will revisit it based on how it goes.
 
-## Bump the plugin version in every user-facing pull request
+## Leave the plugin version alone in your pull request
 
-The plugin ships to two agents, Claude Code and Codex, and each updates an installed copy only when the manifest's `version` changes. Claude Code compares `version` in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) with the installed copy, for auto-update and for `claude plugin update`. Codex reads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) and installs each version into a cache folder of its own, `~/.codex/plugins/cache/<marketplace>/<plugin>/<version>/`, so it keeps running the old folder until the version moves. A change merged without a new version reaches people who install afterwards, and nobody who already has the plugin gets it until a later pull request raises the version. Merging to `main` is the release.
+People install the plugin from a release, not from `main`. The plugin's entry in [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json) names a release tag and that tag's commit (`ref` and `sha`), and Claude Code and Codex both install exactly that commit. A change merged to `main` reaches nobody until a release carries it and the entry moves to that release. So a pull request leaves `version` alone in both manifests and adds a line under `## [Unreleased]` in CHANGELOG.md, as [Record each user-facing change](#record-each-user-facing-change-in-changelogmd) describes. A maintainer releases what's on `main` together, as [Release the plugin](#release-the-plugin) describes.
 
-The hook scripts are shared, so the two manifests carry one version, and a pull request raises both together; the hook harness fails when they differ. A pull request that changes anything under these paths raises it, in the same pull request:
+A change to anything under these paths changes what runs in a session, so it needs a CHANGELOG line (release and pin pull requests aside):
 
 - `hooks/`, including `hooks/lib/`, `hooks/hooks.json`, `hooks/codex-hooks.json` (which stays empty), `hooks/codex-user-hooks.json` and the mod, `hooks/register.js`
 - `skills/`
@@ -29,11 +29,11 @@ The hook scripts are shared, so the two manifests carry one version, and a pull 
 - `.codex-plugin/`
 - `assets/`, which the Codex manifest names for its logo
 
-When the plugin gains another component either agent loads, such as an `agents/` directory or a `.mcp.json`, add its path to this list.
+When the plugin gains another component either agent loads, such as an `agents/` directory or a `.mcp.json`, add its path to this list. Everything else, including the tests that sit under `hooks/` (`hooks/tests/` and the `*.test.ts` files) and the docs, changes nothing that runs in a session.
 
-Everything else can merge without a bump, because none of it changes what runs in a session. That covers the tests that sit under `hooks/` (`hooks/tests/` and the `*.test.ts` files) and the docs.
+To try a change before it's released, load your checkout for one session with `claude --plugin-dir <checkout>`. A marketplace added from your checkout installs the release its entry pins, not your working tree.
 
-Every pull request needs an approving review from someone other than the person who pushed last. A pull request that raises the version needs that review from a code owner, because [`.github/CODEOWNERS`](.github/CODEOWNERS) owns `.claude-plugin/` and `.codex-plugin/`. It owns `.github/workflows/` too, since a workflow on `main` can use the app key that tags releases, so a pull request that changes a workflow needs a code owner's review as well.
+Every pull request needs an approving review from someone other than the person who pushed last. A pull request that changes `.claude-plugin/` or `.codex-plugin/`, as every release and pin does, needs that review from a code owner, because [`.github/CODEOWNERS`](.github/CODEOWNERS) owns them. It owns `.github/workflows/` too, since a workflow on `main` can use the app key that tags releases, so a pull request that changes a workflow needs a code owner's review as well.
 
 ### Keep the Codex hook entries stable
 
@@ -42,13 +42,23 @@ Codex loads no hooks from the plugin. The CLI copies each release to `~/.actuala
 - Keep the number of groups each event lists. The CLI rewrites its groups where they stand, so a template with fewer groups for an event moves the user's later groups, which Codex then asks them to trust again.
 - Keep every hook script that a released template names, at the same path. A thread that is already running keeps calling the old commands through `current` after the CLI swaps in a new version.
 
-### Choosing the number
+## Release the plugin
 
-Raise the minor number for something new, such as a hook, a mod feature or a skill capability; 1.3.0 added the implementation gate. A fix, or a change to something that already exists, raises the patch number, the way 1.4.1 stopped `turn-start.sh` running on a CLI too old for it. Bump in a commit of its own on top of the change, `chore(release): bump plugin version to X.Y.Z`, so the history shows where each release starts.
+Any code owner can release the plugin, whenever `## [Unreleased]` holds changes worth shipping. A release takes two pull requests, merged in order: the release pull request publishes the release, and the pin pull request gives it to people.
 
-### Check the number again before you merge
+### 1. The release pull request
 
-Two pull requests that raise the version to the same number merge without a conflict, because git sees the same edit on both sides. The second to merge ships under a version people may already have. Anyone who updated between the two merges doesn't get it until the version moves again. So before you merge, compare your `version` with the one on `main`, and raise it again if `main` already has it.
+Raise `version` to the same number in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) and [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), since the hook scripts are shared and the hook harness fails when they differ. Move the lines under `## [Unreleased]` to a heading for the new version, `## [X.Y.Z] - YYYY-MM-DD`, dated the day it merges. Title it `chore(release): release X.Y.Z`. Before you merge, check that a published Actual CLI release reaches every minimum CLI version its lines name.
+
+Raise the minor number when the release adds something new, such as a hook, a mod feature or a skill capability; 1.3.0 added the implementation gate. A release of fixes and changes to what already exists raises the patch number, the way 1.4.1 stopped `turn-start.sh` running on a CLI too old for it.
+
+Merging it tags the commit and publishes a GitHub Release, as [Tags and GitHub Releases](#tags-and-github-releases) describes. Nobody installs it yet.
+
+### 2. The pin pull request
+
+Once the release's Tag Release and Release runs have passed, open a pull request titled `chore(release): pin the marketplace to vX.Y.Z`. In [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json), set the entry's `ref` to `vX.Y.Z` and its `sha` to the tag's full commit SHA (`git rev-parse 'vX.Y.Z^{commit}'`), and change nothing else. The hook harness checks that the entry is a `url` source pinned to a release tag and its commit, and that the commit is the one the tag names. Keep it a `url` source: Codex has no `github` source type and silently skips an entry it can't read.
+
+Merging it is what reaches people. Claude Code installs the new version through its auto-update or `actual plugin update`, and Codex at the CLI's next daily update. Open it as soon as the release is published: docs.actual.ai's release job merges the docs pull requests waiting on the release once the GitHub Release exists, so the site describes the release from then on. To take a release back, move the pin to an earlier tag in another pin pull request. Don't move the pin in the release pull request itself. Its commit doesn't exist until it merges, and a `ref` alone would name a tag Tag Release hasn't created yet, which Codex would skip until it did.
 
 ## Record each user-facing change in CHANGELOG.md
 
@@ -61,11 +71,11 @@ Two pull requests that raise the version to the same number merge without a conf
 
 A change that needs a newer Actual CLI names that minimum version in the same line.
 
-Merging to `main` is the release, so the commit that bumps the version also moves the lines under `## [Unreleased]` to a heading for the new version, `## [X.Y.Z] - YYYY-MM-DD`, dated the day it merges. When you raise the number again before merging, change the heading with it.
+The release pull request moves these lines under the new version's heading.
 
 ## Tags and GitHub Releases
 
-Merging a version bump to `main` also tags it and publishes a GitHub Release for it. When a push to `main` changes either plugin manifest, [`tag-release.yml`](.github/workflows/tag-release.yml) reads the version and tags the merged commit `v<version>` with the release GitHub App's token. The tag starts [`release.yml`](.github/workflows/release.yml), which publishes a GitHub Release titled with the tag, with the version's section of `CHANGELOG.md` as its notes.
+Merging a release pull request to `main` tags it and publishes a GitHub Release for it. When a push to `main` changes either plugin manifest, [`tag-release.yml`](.github/workflows/tag-release.yml) reads the version and tags the merged commit `v<version>` with the release GitHub App's token. The tag starts [`release.yml`](.github/workflows/release.yml), which publishes a GitHub Release titled with the tag, with the version's section of `CHANGELOG.md` as its notes.
 
 Tag Release does nothing when the version's tag already exists, as after a manifest change that keeps the version. It fails, and tags nothing, when the two manifests carry different versions, when the version isn't newer than the latest release, or when `CHANGELOG.md` has no notes under the version's heading. A version whose run failed that way gets no tag, so fix the cause in a pull request that raises the version again. Release publishes only a tag that is on `main`, matches both manifests and is newer than the latest release. A tag ending in `-alpha`, `-beta`, `-rc` or `-test`, with or without a number after it, publishes nothing.
 
@@ -73,7 +83,7 @@ A pull request that changes either manifest, `CHANGELOG.md` or a release workflo
 
 ## What happens to your pull request
 
-A maintainer reviews your pull request, reproduces the problem it fixes and may ask you for changes. To land it, we open a pull request of our own that starts at your exact commits and adds ours on top, such as the version bump, a changelog line or a test. Your commits keep you as their author, and our pull request's title and description name you and the pull request it lands.
+A maintainer reviews your pull request, reproduces the problem it fixes and may ask you for changes. To land it, we open a pull request of our own that starts at your exact commits and adds ours on top, such as a changelog line or a test. Your commits keep you as their author, and our pull request's title and description name you and the pull request it lands.
 
 `main` merges by rebase through a merge queue, so your commits reach `main` with new SHAs and GitHub doesn't mark your pull request as merged. Once ours merges, we close yours with a comment that links it and lists each of your commits' old and new SHAs.
 
