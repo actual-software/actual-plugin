@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Choosing "Fix it" when a check blocks your changes now gets them fixed, even if you told Claude earlier in the session to build it exactly as asked. Before, Claude kept your code as it was and the check blocked it again. If Claude isn't sure you chose "Fix it", it now asks you. Reported by @Shweta488 (#167). See [Overrides](https://docs.actual.ai/guides/overrides)
+- When the plugin asks you to upgrade or reinstall the actual CLI, it now names the command for how you installed it when you reach `actual` through a link: one you added yourself, such as `~/.local/bin/actual` pointing at bun's or Homebrew's `actual`, or one to pnpm's `actual`. It does the same when Homebrew's or npm's package folder is on your PATH. Before, it named Homebrew's and npm's commands, which could install a second copy beside yours. Thanks @Habieeb (#180). See [When the plugin blocks](https://docs.actual.ai/plugin/hooks#when-the-plugin-blocks)
 
 ## [3.7.6] - 2026-12-09
 
