@@ -12,7 +12,12 @@
       "name": "actual",
       "displayName": "Actual.AI Plugin",
       "description": "Checks plans and changes against the ADR rules in .actual/rules/, briefs the agent on them, and lets you override a denied rule. Needs the actual CLI; install both as https://docs.actual.ai/install-plugin describes",
-      "source": "./"
+      "source": {
+        "source": "url",
+        "url": "https://github.com/actual-software/actual-plugin.git",
+        "ref": "v3.7.9",
+        "sha": "c48a9cb187508e8920255d11edb75615c0baabaa"
+      }
     }
   ]
 }

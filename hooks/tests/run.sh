@@ -2177,6 +2177,25 @@ else
   fail "the plugin ids disagree" "marketplace=$ids plugin.json names=$names"
 fi
 
+# The entry pins a release, so people install the commit a v* tag names and
+# never main. It's a "url" source: Codex has no "github" source type and skips
+# an entry it can't read. The tag must name the SHA. A local clone without the
+# tag skips that comparison; CI fetches tags, so there a missing tag fails.
+PIN_PATTERN='^url https://github\.com/actual-software/actual-plugin\.git v[0-9]+\.[0-9]+\.[0-9]+ [0-9a-f]{40}$'
+pin=$(jq -r '.plugins[0].source | if type == "object" then "\(.source) \(.url) \(.ref) \(.sha)" else "path \(.)" end' "$MARKETPLACE" 2>/dev/null)
+pin_ref=$(printf '%s' "$pin" | cut -d' ' -f3)
+pin_sha=$(printf '%s' "$pin" | cut -d' ' -f4)
+tag_sha=$(git -C "${HOOKS_DIR}/.." rev-parse -q --verify "refs/tags/${pin_ref}^{commit}" 2>/dev/null)
+if ! [[ $pin =~ $PIN_PATTERN ]]; then
+  fail "the marketplace entry must be a url source pinned to a v* tag and its full commit SHA" "source=$pin"
+elif [ -z "$tag_sha" ] && [ -n "${CI:-}" ]; then
+  fail "the marketplace entry's tag isn't in this clone, so its sha can't be checked" "${pin_ref} not found; tag the release before pinning it"
+elif [ -n "$tag_sha" ] && [ "$tag_sha" != "$pin_sha" ]; then
+  fail "the marketplace entry's sha is not the commit its tag names" "${pin_ref} is ${tag_sha}, the entry says ${pin_sha}"
+else
+  pass "the marketplace entry pins ${pin_ref} and its commit"
+fi
+
 # So a change to the marketplace file alone runs this harness in CI.
 if grep -qxF "      - '.claude-plugin/marketplace.json'" "${HOOKS_DIR}/../.github/workflows/hooks.yml"; then
   pass "hooks.yml runs the harness on a change to marketplace.json"

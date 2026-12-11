@@ -1,6 +1,6 @@
-# Merging to main is the release, but installed copies update only when the
-# plugin version moves. So a pull request that changes the plugin manifests,
-# where the version lives, needs a review from one of these owners. So does one
+# People install the release that .claude-plugin/marketplace.json pins, and a
+# release pull request raises the version in the plugin manifests. So a pull
+# request that changes either needs a review from one of these owners. So does one
 # that changes a workflow, since a workflow on main can use the release-tag
 # environment and the app key that tags releases. Every other change can merge
 # without one. The Dependabot config decides which workflow changes get
