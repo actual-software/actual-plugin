@@ -81,7 +81,7 @@ HOOK_ENV_UNSET=(
   -u ACTUAL_HOOKS -u ACTUAL_PLAN_GATE -u ACTUAL_PLAN_CHECK -u ACTUAL_IMPL_CHECK
   -u ACTUAL_RULES_BRIEF -u ACTUAL_RULES_BRIEF_READS -u ACTUAL_RULES_BRIEF_WRITES -u ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS
   -u ACTUAL_RULES_DIR -u ACTUAL_CLI_SUBPROCESS -u ACTUAL_SKILL_MOD_SESSION -u ACTUAL_PROMPT_RANK -u ACTUAL_UNATTENDED
-  -u ACTUAL_PRINT_MODE -u ACTUAL_HOOK_PROC_DIR
+  -u ACTUAL_PRINT_MODE -u ACTUAL_HOOK_PROC_DIR -u NO_COLOR -u CLICOLOR_FORCE
   -u CLAUDE_PLUGIN_OPTION_ALLHOOKS -u CLAUDE_PLUGIN_OPTION_PLANCHECK -u CLAUDE_PLUGIN_OPTION_IMPLCHECK
   -u CLAUDE_PLUGIN_OPTION_BRIEFREADS -u CLAUDE_PLUGIN_OPTION_BRIEFWRITES -u CLAUDE_PLUGIN_OPTION_UNATTENDED
 )
@@ -1163,6 +1163,21 @@ if [ "$st" = "0" ] && [ "$(stop_decision)" = "none" ] && grep -q "rejected its i
 else
   fail "CLI usage error must fail open" "status=$st decision=$(stop_decision) stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
 fi
+
+# CLICOLOR_FORCE in the user's environment makes clap color its errors even into
+# the hooks' stderr file, so "error: " would start with an escape code: the usage
+# error would read as a deny, and a Stop would block at every turn's end. The
+# notice must still fail open, in plain text and as valid JSON.
+for gate in plan-gate impl-gate; do
+  if [ "$gate" = plan-gate ]; then payload="${RESOLVED}/pretooluse-plan-file.json"; else payload="${RESOLVED}/stop-turn.json"; fi
+  st=$(run_hook "${HOOKS_DIR}/${gate}.sh" "$payload" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=usage-error CLICOLOR_FORCE=1)
+  if [ "$st" = "0" ] && grep -q "rejected its invocation: error: invalid value" "${WORK}/out" \
+     && ! grep -q $'\033' "${WORK}/out" && jq -e . "${WORK}/out" >/dev/null 2>&1; then
+    pass "${gate}: a CLI usage error under CLICOLOR_FORCE=1 still fails open, in plain text"
+  else
+    fail "${gate}: a CLI usage error under CLICOLOR_FORCE=1 must fail open" "status=$st stdout=$(cat -v "${WORK}/out") stderr=$(cat -v "${WORK}/err")"
+  fi
+done
 
 st=$(run_hook "${HOOKS_DIR}/impl-gate.sh" "${RESOLVED}/stop-turn.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=emit-allow)
 if [ "$st" = "0" ] && [ "$(stop_decision)" = "none" ]; then

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- If `CLICOLOR_FORCE` is set in your environment, even to `0`, and a check can't run with your settings (for example `ACTUAL_IMPL_CHECK_MAX_ROUNDS=0`), your plan or turn now goes through with a note that it wasn't checked. Before, the check blocked the plan, or blocked the end of every turn with no limit, and showed color codes as the reason. Thanks @Shreyas2409 (#190). See [Fail-open behavior](https://docs.actual.ai/plugin/hooks#fail-open-behavior)
+
 ## [3.7.9] - 2026-12-11
 
 ### Changed
