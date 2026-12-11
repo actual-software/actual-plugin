@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.7] - 2026-12-10
+
+### Changed
+- Signed out, when files in another format appear under `docs/adr/` and other decisions already govern, the agent now offers once to convert them with adr-bootstrap and starts it only on your yes. Before, the offer came only while no decision governed the repository, and later files were only listed. Signed in, the list is still passed on with no offer. See [Hooks](https://docs.actual.ai/plugin/hooks)
+
 ### Fixed
 - Choosing "Fix it" when a check blocks your changes now gets them fixed, even if you told Claude earlier in the session to build it exactly as asked. Before, Claude kept your code as it was and the check blocked it again. If Claude isn't sure you chose "Fix it", it now asks you. Reported by @Shweta488 (#167). See [Overrides](https://docs.actual.ai/guides/overrides)
 - When the plugin asks you to upgrade or reinstall the actual CLI, it now names the command for how you installed it when you reach `actual` through a link: one you added yourself, such as `~/.local/bin/actual` pointing at bun's or Homebrew's `actual`, or one to pnpm's `actual`. It does the same when Homebrew's or npm's package folder is on your PATH. Before, it named Homebrew's and npm's commands, which could install a second copy beside yours. Thanks @Habieeb (#180). See [When the plugin blocks](https://docs.actual.ai/plugin/hooks#when-the-plugin-blocks)
