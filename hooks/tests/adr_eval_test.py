@@ -94,16 +94,16 @@ class Counting(unittest.TestCase):
         m = ae.stream_metrics(lines)
         self.assertEqual((m["turns"], m["model"], m["claude_code_version"]), (1, "m-1", "9.9.9"))
 
-    def test_the_result_gives_time_cost_and_how_it_ended(self):
+    def test_the_result_gives_claude_codes_duration_cost_and_how_it_ended(self):
         m = ae.stream_metrics([assistant("m1", [TEXT], usage(1)),
                                result(subtype="error_max_budget_usd", is_error=True, duration_ms=5,
                                       total_cost_usd=7.6)])
-        self.assertEqual((m["time_ms"], m["cost_usd"], m["is_error"]), (5, 7.6, True))
+        self.assertEqual((m["duration_ms"], m["cost_usd"], m["is_error"]), (5, 7.6, True))
         self.assertFalse(ae.stream_metrics([assistant("m1", [TEXT])])["finished"])
 
 
 def summary(label, tokens, turns, tangents=None, complete=True, rows=None):
-    return {"label": label, "complete": complete, "tokens": tokens, "turns": turns, "time_ms": 1000,
+    return {"label": label, "complete": complete, "tokens": tokens, "turns": turns, "elapsed_ms": 1000,
             "tangents": tangents, "cost_usd": 1.0, "rows": rows or []}
 
 
@@ -127,7 +127,7 @@ class Verdict(unittest.TestCase):
     def test_an_arm_counts_tangents_only_when_every_run_was_judged(self):
         def row(run, tangents, error=None):
             return {"run": run, "state": "finished", "finished": True, "is_error": False, "tokens": 10, "turns": 2,
-                    "time_ms": 5, "cost_usd": 1.0, "tangents": tangents,
+                    "elapsed_ms": 5, "cost_usd": 1.0, "tangents": tangents,
                     "judge": {"tangents": tangents, "error": error, "cost_usd": 0.01}}
 
         s = ae.summarise_arm("A", [row(1, 1), row(2, 4), row(3, 2)])
@@ -458,7 +458,9 @@ class PairRun(unittest.TestCase):
 
             results = json.loads((run_dir / "results.json").read_text())
             arm_a, arm_b = results["arms"]["A"], results["arms"]["B"]
-            self.assertEqual((arm_a["turns"], arm_a["tokens"], arm_a["time_ms"], arm_a["tangents"]), (4, 270, 2000, 0))
+            self.assertEqual((arm_a["turns"], arm_a["tokens"], arm_a["duration_ms"], arm_a["tangents"]), (4, 270, 2000, 0))
+            self.assertIsInstance(arm_a["elapsed_ms"], int)
+            self.assertEqual({k for r in results["runs"] for k in r if k.endswith("_ms")}, {"elapsed_ms", "duration_ms"})
             self.assertEqual((arm_b["turns"], arm_b["tokens"], arm_b["tangents"]), (8, 540, 1))
             self.assertEqual(results["verdict"]["winner"], "A")
             self.assertEqual(results["files_changed"], {"a1": 1, "b1": 1})
@@ -495,6 +497,60 @@ class Progress(unittest.TestCase):
             self.assertIn("$0.50  judging", block)
             self.assertIn("$0.50  2 tangents", block)
             self.assertTrue(block.endswith("state: running"))
+
+
+class WallClock(unittest.TestCase):
+    """Time is each arm's wall clock, not Claude Code's duration_ms."""
+
+    # An arm that hands work to a background subagent ends with two result rows, and
+    # their duration_ms leaves out the wait (the 2026-12-11 calibration run's b1: 27 s of 205 s).
+    STREAMS = {
+        "a1": [assistant("m1", [TEXT], usage(1)), result(duration_ms=134333)],
+        "b1": [assistant("m1", [TOOL], usage(1)), user([TOOL_RESULT]), assistant("m2", [TEXT], usage(1)),
+               result(duration_ms=17160, num_turns=3), result(duration_ms=27339, num_turns=6)],
+    }
+
+    def make_run(self, run_dir, arms_state, supervisor_pid=None):
+        plan = {"runs": 1, "stop_per_pair_usd": 15.0,
+                "arms": [{"label": "A", "kind": "rules", "display": ".actual/rules"},
+                         {"label": "B", "kind": "none", "display": "no ADRs"}]}
+        ae.write_json(run_dir / "run.json", {"plan": plan, "arm_ids": ["a1", "b1"]})
+        for arm_id, label in (("a1", "A"), ("b1", "B")):
+            (run_dir / "arms" / arm_id).mkdir(parents=True)
+            ae.write_json(run_dir / "arms" / arm_id / "arm.json", {"id": arm_id, "label": label, "run": 1})
+            (run_dir / "arms" / arm_id / "stream.jsonl").write_text(
+                "".join(json.dumps(x) + "\n" for x in self.STREAMS[arm_id]))
+        ae.write_json(run_dir / "state.json", {"state": "finished", "supervisor_pid": supervisor_pid,
+                                               "arms": arms_state})
+        _, state, arms = ae.load_run(run_dir)
+        return state, arms
+
+    def test_time_is_the_wall_clock_when_two_results_end_the_stream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            state, arms = self.make_run(run_dir, {
+                "a1": {"state": "finished", "started_at": "2026-12-11T01:35:31Z", "ended_at": "2026-12-11T01:37:49Z"},
+                "b1": {"state": "finished", "started_at": "2026-12-11T01:35:31Z", "ended_at": "2026-12-11T01:38:56Z"},
+            })
+            rows = [ae.arm_progress(run_dir, arm, state) for arm in arms]
+            self.assertEqual([(r["elapsed_ms"], r["duration_ms"]) for r in rows], [(138000, 134333), (205000, 27339)])
+            a, b = (ae.summarise_arm(r["label"], [r]) for r in rows)
+            self.assertEqual((b["elapsed_ms"], b["duration_ms"]), (205000, 27339))
+            self.assertIn(("Time", "2m 18s", "3m 25s", "−33%"), ae.table_rows(a, b))
+            _, block = ae.progress_block(run_dir)
+            self.assertIn("2m 18s  $0.50", block)
+            self.assertIn("3m 25s  $0.50", block)
+
+    def test_an_arm_with_no_recorded_end_counts_only_while_the_supervisor_runs_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            state, arms = self.make_run(run_dir, {"a1": {"state": "stopped", "started_at": ae.now_iso()},
+                                                  "b1": {"state": "running", "started_at": ae.now_iso()}})
+            self.assertEqual([ae.arm_progress(run_dir, arm, state)["elapsed_ms"] for arm in arms], [None, None])
+            state["supervisor_pid"] = os.getpid()
+            stopped, running = (ae.arm_progress(run_dir, arm, state)["elapsed_ms"] for arm in arms)
+            self.assertIsNone(stopped)
+            self.assertGreaterEqual(running, 0)
 
 
 class Python39(unittest.TestCase):

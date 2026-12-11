@@ -263,7 +263,7 @@ def stream_metrics(stream: list) -> dict:
     }
     if result is not None:
         metrics.update({
-            "time_ms": result.get("duration_ms"),
+            "duration_ms": result.get("duration_ms"),
             "cost_usd": result.get("total_cost_usd"),
             "result_subtype": result.get("subtype"),
             "is_error": bool(result.get("is_error")),
@@ -1020,7 +1020,10 @@ def arm_progress(run_dir: Path, arm: dict, state: dict) -> dict:
     metrics = stream_metrics(read_jsonl(run_dir / "arms" / arm["id"] / "stream.jsonl"))
     started = parse_iso(entry.get("started_at"))
     ended = parse_iso(entry.get("ended_at"))
-    elapsed = None if started is None else int(((ended or time.time()) - started) * 1000)
+    # Wall clock to the recorded end, or to now while the supervisor still runs the arm.
+    if ended is None and entry.get("state") == "running" and pid_alive(state.get("supervisor_pid")):
+        ended = time.time()
+    elapsed = None if started is None or ended is None else int((ended - started) * 1000)
     judge = read_json(run_dir / "arms" / arm["id"] / "judge.json")
     return {"id": arm["id"], "label": arm["label"], "run": arm["run"],
             "state": entry.get("state", "waiting"), "elapsed_ms": elapsed, **metrics,
@@ -1049,7 +1052,7 @@ def progress_block(run_dir: Path) -> tuple:
             if row["state"] == "finished" and row.get("is_error"):
                 word = "stopped early" if "budget" not in str(row.get("result_subtype")) else "hit its budget"
             detail = (f"{word:<15} {row['turns']:>4} turns  {fmt_k(row['tokens']):>6} tokens  "
-                      f"{fmt_duration(row.get('time_ms') or row['elapsed_ms']):>7}  {fmt_usd(row.get('cost_usd'))}")
+                      f"{fmt_duration(row['elapsed_ms']):>7}  {fmt_usd(row.get('cost_usd'))}")
             if row["judging"]:
                 detail += "  judging"
             elif row["tangents"] is not None:
@@ -1084,7 +1087,8 @@ def summarise_arm(label: str, rows: list) -> dict:
         "complete": len(complete) == len(rows) and bool(rows),
         "tokens": middle("tokens"),
         "turns": middle("turns"),
-        "time_ms": middle("time_ms"),
+        "elapsed_ms": middle("elapsed_ms"),
+        "duration_ms": middle("duration_ms"),
         "tangents": tangents,
         "tangents_missing": None if tangents is not None else (failed or "not judged"),
         "cost_usd": round(sum(r.get("cost_usd") or 0 for r in rows), 4),
@@ -1167,7 +1171,8 @@ def table_rows(a: dict, b: dict) -> list:
     return [
         ("Tokens", fmt_int(a["tokens"]), fmt_int(b["tokens"]), fmt_pct(pct(a["tokens"], b["tokens"]))),
         ("Turns", fmt_int(a["turns"]), fmt_int(b["turns"]), fmt_pct(pct(a["turns"], b["turns"]))),
-        ("Time", fmt_duration(a["time_ms"]), fmt_duration(b["time_ms"]), fmt_pct(pct(a["time_ms"], b["time_ms"]))),
+        ("Time", fmt_duration(a["elapsed_ms"]), fmt_duration(b["elapsed_ms"]),
+         fmt_pct(pct(a["elapsed_ms"], b["elapsed_ms"]))),
         ("Tangents",) + tangents,
         ("Cost", fmt_usd(a["cost_usd"]), fmt_usd(b["cost_usd"]), ""),
     ]
@@ -1267,7 +1272,7 @@ def report_markdown(rep: dict, run_dir: Path, changed: dict) -> str:
             for r in s["rows"]:
                 out.append(f"| {s['label']} | {r['run']} | {r['state']}"
                            f"{' (' + str(r.get('result_subtype')) + ')' if r.get('is_error') else ''} | "
-                           f"{fmt_int(r['tokens'])} | {fmt_int(r['turns'])} | {fmt_duration(r.get('time_ms'))} | "
+                           f"{fmt_int(r['tokens'])} | {fmt_int(r['turns'])} | {fmt_duration(r.get('elapsed_ms'))} | "
                            f"{fmt_int(r['tangents'])} | {fmt_usd(r.get('cost_usd'))} |")
         out.append("")
     out += tangents_section(a, b, plan["runs"])
@@ -1298,8 +1303,10 @@ def report_markdown(rep: dict, run_dir: Path, changed: dict) -> str:
             "## How it's counted", "",
             "Tokens are input, output, cache reads and cache writes summed over the arm's messages, "
             "subagents included. Turns are the arm's assistant messages plus its user lines (tool results "
-            "and subagent prompts), counted the way Actual's demo bakeoff counted them. Time is Claude "
-            "Code's own duration for the run, and cost its own figure at API prices. Tangents are the "
+            "and subagent prompts), counted the way Actual's demo bakeoff counted them. Time is the arm's "
+            "wall clock from start to finish. `results.json` also keeps Claude Code's own duration "
+            "(`duration_ms`), which leaves out time the arm spends waiting on a background subagent. Cost "
+            "is Claude Code's own figure at API prices. Tangents are the "
             "assistant turns the bakeoff's judge labels a wrong path or a convention violation: Claude "
             "Haiku 4.5 reads each finished arm's transcript once, with no tools, and labels every assistant "
             "turn with the bakeoff's rubric, told whether the arm had ADRs. An arm did better "
