@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Tests for skills/adr-eval/scripts/adr_eval.py.
 
-The counting rule and the verdict, the scratch copies, each arm's environment
-and command, and a whole pair run end to end with a stand-in `claude`. No
-network and no real Claude Code or Actual CLI.
+The counting rule and the verdict, the scratch copies, each arm's rule folder
+as a stand-in `actual` reads it, each arm's environment and command, and a
+whole pair run end to end with a stand-in `claude`. No network and no real
+Claude Code or Actual CLI.
 
 Usage: python3 -B hooks/tests/adr_eval_test.py
 """
@@ -18,6 +19,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -167,10 +169,65 @@ def git(cwd, *args):
                           check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
+RULE = "---\nname: db\n---\n\n# Use the repository layer\n\n### Rules\n\n- **R-0001-001** MUST: Queries go through it.\n"
+# A rule line with no id, as rule files exported before ids had them; the CLI reads no rule from it.
+IDLESS_RULE = RULE.replace("**R-0001-001** MUST:", "**MUST**:")
+NO_ID_REASON = "`### Rules` contained no parseable `**<id>** LEVEL: ...` rules"
+
+# A stand-in Actual CLI: `--version`, and `rules ls --json`, which reads rule
+# lines the way the CLI does and logs what it was given.
+STUB_ACTUAL = textwrap.dedent('''\
+    import json, os, re, sys
+    args = sys.argv[1:]
+    if args == ["--version"]:
+        print("actual 0.21.0")
+        sys.exit(0)
+    assert args[:3] == ["rules", "ls", "--json"], args
+    folder = os.path.join(args[3], ".actual", "rules")
+    names = sorted(os.listdir(folder))
+    with open(os.path.join(os.environ["ACTUAL_CONFIG_DIR"], "config.yaml")) as handle:
+        config = handle.read()
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "actual-calls.jsonl"), "a") as log:
+        log.write(json.dumps({"root": args[3], "files": names, "config": config,
+                              "telemetry": os.environ.get("ACTUAL_NO_TELEMETRY"),
+                              "token": "ACTUAL_TOKEN" in os.environ or "GH_TOKEN" in os.environ}) + "\\n")
+    documents, errors = [], []
+    for name in names:
+        with open(os.path.join(folder, name)) as handle:
+            text = handle.read()
+        path = ".actual/rules/" + name
+        if "### Rules" not in text:
+            errors.append({"path": path, "issue": {"kind": "missing_rules_section", "line": None,
+                                                   "detail": "no `### Rules` section"}})
+        elif not re.search(r"^- \\*\\*R-[A-Z0-9-]+\\*\\* (MUST|SHOULD|MAY)", text, re.M):
+            errors.append({"path": path, "issue": {"kind": "no_rules", "line": None,
+                                                   "detail": "`### Rules` contained no parseable `**<id>** LEVEL: ...` rules"}})
+        else:
+            documents.append({"path": path})
+    print(json.dumps({"rules_dir": folder, "documents": documents, "errors": errors,
+                      "summary": {"documents": len(documents), "rules": len(documents), "warnings": 0,
+                                  "errors": len(errors)}}))
+''')
+
+
+def stub_actual(folder: Path, body: str = STUB_ACTUAL) -> str:
+    path = folder / "actual"
+    path.write_text(f"#!{sys.executable}\n{body}")
+    path.chmod(0o755)
+    return str(path)
+
+
+def write_rules(folder: Path, files: dict) -> Path:
+    folder.mkdir(parents=True)
+    for name, text in files.items():
+        (folder / name).write_text(text)
+    return folder
+
+
 def make_repo(base: Path) -> Path:
     repo = base / "shop"
     for rel, text in {"src/app.py": "x = 1\n", "docs/adr/0001-db.md": "# Use the repository layer\n",
-                      ".actual/rules/db.md": "---\nname: db\n---\n", "pkg/.actual/rules/ui.md": "---\nname: ui\n---\n",
+                      ".actual/rules/db.md": RULE, "pkg/.actual/rules/ui.md": "---\nname: ui\n---\n",
                       "CLAUDE.md": "Run make test.\n", ".claude/settings.json": "{}\n"}.items():
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,11 +262,104 @@ class Copies(unittest.TestCase):
     def test_an_arm_folder_needs_rule_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = make_repo(Path(tmp))
-            arm = ae.resolve_arm("A", "repo", repo)
-            self.assertEqual((arm["kind"], arm["count"], arm["display"]), ("rules", 1, ".actual/rules"))
-            self.assertEqual(ae.resolve_arm("B", "none", repo)["kind"], "none")
+            actual = stub_actual(Path(tmp))
+            arm = ae.resolve_arm("A", "repo", repo, actual)
+            self.assertEqual((arm["kind"], arm["count"], arm["files"], arm["display"]), ("rules", 1, 1, ".actual/rules"))
+            self.assertEqual(ae.resolve_arm("B", "none", repo, None)["kind"], "none")
             with self.assertRaises(ae.EvalError):
-                ae.resolve_arm("B", "docs/missing", repo)
+                ae.resolve_arm("B", "docs/missing", repo, actual)
+
+
+class RuleFolders(unittest.TestCase):
+    """An arm's ADRs are the rule documents the Actual CLI reads in its folder, not the files there."""
+
+    PLAN = {"task_line": "Add paging.", "claude": {"version": "2.1.999"}, "model": None, "runs": 1,
+            "repo": {"name": "shop", "short": "abc1234", "dirty": False},
+            "estimate": {"this_run": {"about_usd": 12, "stop_usd": 15}}}
+
+    def test_a_folder_the_cli_reads_no_adrs_from_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(Path(tmp))
+            write_rules(repo / "drafts" / "rules", {f"{n:04d}-db.md": IDLESS_RULE for n in range(1, 6)})
+            with self.assertRaises(ae.EvalError) as caught:
+                ae.resolve_arm("A", "drafts/rules", repo, stub_actual(Path(tmp)))
+            message = str(caught.exception)
+            self.assertIn("arm A: the Actual CLI reads no ADRs from ", message)
+            self.assertTrue(message.endswith(
+                f"rules (5 rule files), so the arm would run with none: {NO_ID_REASON} "
+                "(0001-db.md, 0002-db.md, 0003-db.md and 2 more)"), message)
+
+    def test_a_partly_readable_folder_counts_what_the_cli_reads_and_names_the_rest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(Path(tmp))
+            write_rules(repo / "drafts" / "rules", {"db.md": RULE, "ui.md": IDLESS_RULE, "notes.md": "# Notes\n"})
+            arm = ae.resolve_arm("A", "drafts/rules", repo, stub_actual(Path(tmp)))
+            self.assertEqual((arm["count"], arm["files"]), (1, 3))
+            self.assertEqual([(e["file"], e["kind"]) for e in arm["errors"]],
+                             [("notes.md", "missing_rules_section"), ("ui.md", "no_rules")])
+            text = ae.plan_text(dict(self.PLAN, arms=[arm, ae.resolve_arm("B", "none", repo, None)]))
+            self.assertIn("drafts/rules (1 ADR; the Actual CLI can't read 2 of its 3 files)", text)
+            self.assertIn("    Arm A runs without the rule files the Actual CLI can't read:\n"
+                          "      no `### Rules` section (notes.md)\n"
+                          f"      {NO_ID_REASON} (ui.md)", text)
+
+    def test_a_cli_that_fails_or_prints_no_rule_set_reads_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(Path(tmp))
+            for n, (body, said) in enumerate([
+                    ("import sys\nsys.stderr.write('error: unexpected argument\\n')\nsys.exit(2)\n",
+                     "`actual rules ls` exited 2: error: unexpected argument"),
+                    ("print('actual 0.21.0')\n", "`actual rules ls` printed no rule set: actual 0.21.0")]):
+                stubs = Path(tmp) / f"bin{n}"
+                stubs.mkdir()
+                with self.assertRaises(ae.EvalError) as caught:
+                    ae.resolve_arm("A", "repo", repo, stub_actual(stubs, body))
+                self.assertIn("arm A: the Actual CLI couldn't read ", str(caught.exception))
+                self.assertTrue(str(caught.exception).endswith(said), str(caught.exception))
+            with self.assertRaises(ae.EvalError) as caught:
+                ae.resolve_arm("A", "repo", repo, None)
+            self.assertIn("the Actual CLI (`actual`) isn't on PATH", str(caught.exception))
+
+    def test_the_cli_reads_a_copy_of_the_arms_files_signed_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(Path(tmp))
+            folder = write_rules(repo / "drafts" / "rules", {"db.md": RULE, "notes.txt": "x\n"})
+            write_rules(folder / "old", {"ui.md": RULE})
+            (folder / "link.md").symlink_to(folder / "db.md")
+            with mock.patch.dict(os.environ, {"ACTUAL_TOKEN": "made-up", "GH_TOKEN": "made-up"}):
+                arm = ae.resolve_arm("A", "drafts/rules", repo, stub_actual(Path(tmp)))
+            self.assertEqual((arm["count"], arm["files"], arm["errors"]), (1, 1, []))
+            call = json.loads((Path(tmp) / "actual-calls.jsonl").read_text())
+            self.assertEqual(call["files"], ["db.md"])
+            self.assertIn("api_url: http://127.0.0.1:9\n", call["config"])
+            self.assertEqual((call["telemetry"], call["token"]), ("1", False))
+            self.assertFalse(Path(call["root"]).exists())
+
+
+class Preflight(unittest.TestCase):
+    def test_the_repositorys_adrs_are_the_ones_the_cli_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            repo = make_repo(tmp)
+            (repo / ".actual" / "rules" / "ui.md").write_text(IDLESS_RULE)
+            stubs = tmp / "bin"
+            stubs.mkdir()
+            env = {"PATH": f"{stubs}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(tmp), "LANG": "C.UTF-8"}
+
+            def preflight():
+                proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "preflight", "--repo", str(repo)], env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
+                return json.loads(proc.stdout)
+
+            stub_actual(stubs)
+            info = preflight()
+            self.assertEqual(info["rules"], {"path": ".actual/rules", "files": 2, "count": 1, "errors": [
+                {"file": "ui.md", "kind": "no_rules", "detail": NO_ID_REASON}]})
+            stub_actual(stubs, "import sys\nsys.exit(3)\n")
+            info = preflight()
+            self.assertIsNone(info["rules"]["count"])
+            self.assertIn("The Actual CLI couldn't read .actual/rules: `actual rules ls` exited 3: no output.",
+                          info["problems"])
 
 
 class Arms(unittest.TestCase):
@@ -405,9 +555,8 @@ class PairRun(unittest.TestCase):
             stubs = tmp / "bin"
             stubs.mkdir()
             (stubs / "claude").write_text(STUB_CLAUDE.format(python=sys.executable))
-            (stubs / "actual").write_text("#!/bin/sh\necho 'actual 0.21.0'\n")
-            for name in ("claude", "actual"):
-                (stubs / name).chmod(0o755)
+            (stubs / "claude").chmod(0o755)
+            stub_actual(stubs)
             home = tmp / "home"
             home.mkdir()
             task = tmp / "task.txt"
@@ -423,6 +572,7 @@ class PairRun(unittest.TestCase):
 
             plan = call("plan", "--a", "repo", "--b", "none", "--task-file", str(task))
             self.assertIn("about $12 on your own model account, stopped at $15", plan)
+            self.assertIn(" .actual/rules (1 ADR)\n", plan)
             started = json.loads(call("start", "--a", "repo", "--b", "none", "--task-file", str(task), "--slug", "t"))
             run_dir = Path(started["run_dir"])
             self.assertTrue(started["display"].startswith(".actual/evals/"))
@@ -472,6 +622,7 @@ class PairRun(unittest.TestCase):
             self.assertIn("| Tangents | 0 | 1 | 1 fewer |", report)
             self.assertIn("- **Arm B, turn 0, wrong path:** step 0", report)
             self.assertIn("Assistant turns it labelled: a1 2 of 2, b1 4 of 4.", report)
+            self.assertIn("- **Arm A:** 1 ADR the Actual CLI read from 1 rule file in `.actual/rules` (sha256 ", report)
             self.assertIn("+done", (run_dir / "arms" / "a1" / "diff.patch").read_text())
             scratch = json.loads((run_dir / "run.json").read_text())["scratch"]
             self.assertFalse(Path(scratch).exists())

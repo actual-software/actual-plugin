@@ -49,6 +49,7 @@ MINUS = "−"
 POLL_SECONDS = 2.0
 JUDGE_MODEL = "claude-haiku-4-5-20251001"
 JUDGE_TIMEOUT_S = 300
+RULES_LS_TIMEOUT_S = 120
 JUDGE_LABELS = ("productive", "clarifying_question", "wrong_path", "convention_violation", "other")
 TANGENT_LABELS = ("wrong_path", "convention_violation")
 
@@ -164,6 +165,73 @@ def rules_digest(files: list) -> str:
         digest.update(path.name.encode("utf-8") + b"\0")
         digest.update(path.read_bytes() + b"\0")
     return digest.hexdigest()[:12]
+
+
+def write_cli_config(folder: Path) -> None:
+    (folder / "config.yaml").write_text(
+        f"api_url: {CLOSED_API_URL}\ntelemetry:\n  enabled: false\n", encoding="utf-8")
+
+
+def cli_env(base: dict, config_dir: str) -> dict:
+    """The Actual CLI signed out in its own config folder, with only the names an arm passes on."""
+    env = {k: v for k, v in base.items() if k in PASS_NAMES or k.startswith(PASS_PREFIXES)}
+    env.update({
+        "ACTUAL_CONFIG_DIR": config_dir,
+        "ACTUAL_NO_TELEMETRY": "1",
+        "ACTUAL_NO_UPDATE_CHECK": "1",
+        "ACTUAL_ADR_REFRESH": "off",
+    })
+    return env
+
+
+def cli_rule_set(files: list, actual: str) -> dict:
+    """The rule files as the Actual CLI parses them, which is how an arm's plugin reads them.
+
+    `actual rules ls` reads a repository's .actual/rules, so it runs on a
+    temporary root holding a copy of exactly these files, signed out as in an arm.
+    """
+    scratch = Path(tempfile.mkdtemp(prefix="actual-adr-eval-rules-"))
+    try:
+        rules = scratch / "root" / ".actual" / "rules"
+        rules.mkdir(parents=True)
+        for src in files:
+            shutil.copyfile(src, rules / src.name)
+        (scratch / "actual").mkdir()
+        write_cli_config(scratch / "actual")
+        try:
+            proc = subprocess.run(
+                [actual, "rules", "ls", "--json", str(scratch / "root")], cwd=str(scratch),
+                env=cli_env(dict(os.environ), str(scratch / "actual")), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=RULES_LS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise EvalError(f"`actual rules ls` ran past {RULES_LS_TIMEOUT_S} seconds") from None
+        except OSError as exc:
+            raise EvalError(f"`actual rules ls` didn't start: {exc}") from None
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if proc.returncode != 0:
+        raise EvalError(f"`actual rules ls` exited {proc.returncode}: {proc.stderr.strip()[:300] or 'no output'}")
+    try:
+        report = json.loads(proc.stdout)
+        documents = int(report["summary"]["documents"])
+        errors = [{"file": Path(e["path"]).name, "kind": e["issue"].get("kind"),
+                   "detail": e["issue"].get("detail") or e["issue"].get("kind")}
+                  for e in report.get("errors") or []]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise EvalError(f"`actual rules ls` printed no rule set: {proc.stdout.strip()[:200] or 'nothing'}") from None
+    return {"documents": documents, "errors": errors}
+
+
+def unreadable_lines(errors: list, names: int = 3) -> list:
+    """The files the CLI can't read, one line per reason, naming the first few."""
+    by_reason = {}
+    for error in errors:
+        by_reason.setdefault(error["detail"], []).append(error["file"])
+    lines = []
+    for reason, files in by_reason.items():
+        shown = ", ".join(files[:names]) + (f" and {len(files) - names} more" if len(files) > names else "")
+        lines.append(f"{reason} ({shown})")
+    return lines
 
 
 def first_line(text: str, limit: int = 100) -> str:
@@ -594,6 +662,10 @@ def fmt_pct(value) -> str:
     return f"+{value}%" if value > 0 else "0%"
 
 
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
 def runs_phrase(runs: int) -> str:
     return "a first read from one run per arm" if runs == 1 else f"medians of {runs} runs per arm"
 
@@ -631,7 +703,7 @@ def plugin_version(root: Path | None) -> str | None:
     return (read_json(root / ".claude-plugin" / "plugin.json", {}) or {}).get("version")
 
 
-def resolve_arm(label: str, spec: str, root: Path) -> dict:
+def resolve_arm(label: str, spec: str, root: Path, actual: str | None) -> dict:
     spec = spec.strip()
     if spec.lower() in ("none", "no", "off", "no-adrs"):
         return {"label": label, "kind": "none", "spec": "none", "display": "no ADRs"}
@@ -642,12 +714,24 @@ def resolve_arm(label: str, spec: str, root: Path) -> dict:
     files = rule_files(folder)
     if not files:
         raise EvalError(f"arm {label}: {folder} holds no rule files (top-level .md files, as .actual/rules does)")
+    if not actual:
+        raise EvalError(f"arm {label}: the Actual CLI (`actual`) isn't on PATH; it reads the rule files, "
+                        "and the plugin's checks in the arm run it")
+    try:
+        parsed = cli_rule_set(files, actual)
+    except EvalError as exc:
+        raise EvalError(f"arm {label}: the Actual CLI couldn't read {folder}: {exc}") from None
+    if not parsed["documents"]:
+        raise EvalError(f"arm {label}: the Actual CLI reads no ADRs from {folder} ({plural(len(files), 'rule file')}), "
+                        "so the arm would run with none: "
+                        + ("; ".join(unreadable_lines(parsed["errors"])) or "it gave no reason"))
     try:
         display = str(folder.relative_to(root.resolve()))
     except ValueError:
         display = str(folder)
     return {"label": label, "kind": "rules", "spec": spec, "path": str(folder), "display": display,
-            "count": len(files), "digest": rules_digest(files)}
+            "count": parsed["documents"], "files": len(files), "errors": parsed["errors"],
+            "digest": rules_digest(files)}
 
 
 def past_pair_costs(root: Path, model: str | None) -> list:
@@ -668,7 +752,8 @@ def build_plan(args) -> dict:
     task_text = Path(args.task_file).read_text(encoding="utf-8").strip()
     if not task_text:
         raise EvalError("the task file is empty")
-    arms = [resolve_arm("A", args.a, root), resolve_arm("B", args.b, root)]
+    actual = shutil.which("actual")
+    arms = [resolve_arm("A", args.a, root, actual), resolve_arm("B", args.b, root, actual)]
     runs = max(1, int(args.runs))
     stop = float(args.stop)
     history = past_pair_costs(root, args.model)
@@ -693,7 +778,7 @@ def build_plan(args) -> dict:
             "this_run": {"about_usd": round(typical * runs, 2), "stop_usd": stop * runs},
         },
         "claude": {"path": claude, "version": tool_version(claude)},
-        "actual": {"path": shutil.which("actual"), "version": tool_version(shutil.which("actual"))},
+        "actual": {"path": actual, "version": tool_version(actual)},
         "plugin": {"root": str(plugin_root) if plugin_root else None, "version": plugin_version(plugin_root)},
     }
 
@@ -704,8 +789,6 @@ def plan_problems(plan: dict) -> list:
         problems.append("Claude Code (`claude`) isn't on PATH; it runs both arms.")
     if not plan["plugin"]["root"]:
         problems.append("No copy of the Actual.AI plugin with its hooks was found to load into the arms.")
-    if any(a["kind"] == "rules" for a in plan["arms"]) and not plan["actual"]["path"]:
-        problems.append("The Actual CLI (`actual`) isn't on PATH; an arm with ADRs needs it for the plugin's checks.")
     if sys.platform.startswith("win"):
         problems.append("Arms run on Linux and macOS only.")
     return problems
@@ -724,13 +807,19 @@ def plan_text(plan: dict) -> str:
         if arm["kind"] == "none":
             rows.append((f"Arm {arm['label']}", "no ADRs (the plugin's hooks off)"))
         else:
-            rows.append((f"Arm {arm['label']}", f"{arm['display']} ({arm['count']} ADRs)"))
+            unread = len(arm["errors"])
+            note = f"; the Actual CLI can't read {unread} of its {plural(arm['files'], 'file')}" if unread else ""
+            rows.append((f"Arm {arm['label']}", f"{arm['display']} ({plural(arm['count'], 'ADR')}{note})"))
     rows.append(("Same in both", ", ".join(same)))
     rows.append(("Runs", "one per arm: a first read, not a result to quote" if runs == 1
                  else f"{runs} per arm, for a result you'll share"))
     rows.append(("Estimate", f"about {fmt_usd(est['about_usd'])} on your own model account, "
                              f"stopped at {fmt_usd(est['stop_usd'])}"))
     lines += [f"    {name:<13} {value}" for name, value in rows]
+    for arm in arms:
+        if arm.get("errors"):
+            lines += ["", f"    Arm {arm['label']} runs without the rule files the Actual CLI can't read:"]
+            lines += [f"      {line}" for line in unreadable_lines(arm["errors"])]
     if arms[0].get("digest") and arms[0].get("digest") == arms[1].get("digest"):
         lines += ["", "    Both arms get the same ADRs, so this measures the run-to-run noise."]
     if plan["repo"]["dirty"]:
@@ -742,15 +831,11 @@ def plan_text(plan: dict) -> str:
 
 
 def arm_env(base: dict, arm: dict, paths: dict) -> dict:
-    env = {k: v for k, v in base.items() if k in PASS_NAMES or k.startswith(PASS_PREFIXES)}
+    env = cli_env(base, paths["actual_config"])
     env.update({
         "TERM": "dumb",
         "DISABLE_AUTOUPDATER": "1",
-        "ACTUAL_CONFIG_DIR": paths["actual_config"],
         "ACTUAL_HOOK_CACHE_DIR": paths["hook_cache"],
-        "ACTUAL_NO_TELEMETRY": "1",
-        "ACTUAL_NO_UPDATE_CHECK": "1",
-        "ACTUAL_ADR_REFRESH": "off",
         "ACTUAL_UNATTENDED": "on",
         "ACTUAL_OVERRIDE_DIALOG": "off",
         "GIT_CONFIG_GLOBAL": paths["gitconfig"],
@@ -857,8 +942,7 @@ def prepare_arm(plan: dict, arm: dict, run_no: int, scratch: Path, run_dir: Path
     }
     (home / "actual").mkdir(parents=True)
     (home / "cache").mkdir()
-    (home / "actual" / "config.yaml").write_text(
-        f"api_url: {CLOSED_API_URL}\ntelemetry:\n  enabled: false\n", encoding="utf-8")
+    write_cli_config(home / "actual")
     (home / "gitconfig").write_text(
         "[user]\n\tname = Eval arm\n\temail = eval-arm@localhost\n[init]\n\tdefaultBranch = main\n"
         "[commit]\n\tgpgsign = false\n[core]\n\tpager = cat\n", encoding="utf-8")
@@ -1293,9 +1377,17 @@ def report_markdown(rep: dict, run_dir: Path, changed: dict) -> str:
         else:
             rounds = sum(c["rounds"] for k, c in rep["checks"].items() if k.startswith(label.lower()))
             blocked = sum(c["blocked"] for k, c in rep["checks"].items() if k.startswith(label.lower()))
-            out.append(f"- **Arm {label}:** {arm['count']} rule files from `{arm['display']}` "
-                       f"(sha256 `{arm['digest']}`), through `ACTUAL_RULES_DIR`; the plugin's checks ran "
-                       f"{rounds} rounds and blocked {blocked}. Their model calls aren't in the cost.")
+            if "files" in arm:
+                source = (f"{plural(arm['count'], 'ADR')} the Actual CLI read from "
+                          f"{plural(arm['files'], 'rule file')} in `{arm['display']}`")
+            else:  # a run planned before the skill read the folder with the CLI
+                source = f"{arm['count']} rule files from `{arm['display']}`"
+            out.append(f"- **Arm {label}:** {source} (sha256 `{arm['digest']}`), through `ACTUAL_RULES_DIR`; "
+                       f"the plugin's checks ran {rounds} rounds and blocked {blocked}. "
+                       "Their model calls aren't in the cost.")
+            if arm.get("errors"):
+                out.append("  - Files the CLI couldn't read, which the arm ran without: "
+                           + "; ".join(unreadable_lines(arm["errors"])))
     out.append(judge_line(a, b))
     for arm_id, count in sorted(changed.items()):
         out.append(f"- **Files changed, {arm_id}:** {count}")
@@ -1369,8 +1461,14 @@ def cmd_preflight(args) -> int:
         "platform": sys.platform,
     }
     if repo:
-        folder = Path(repo["root"]) / ".actual" / "rules"
-        info["rules"] = {"path": ".actual/rules", "count": len(rule_files(folder))}
+        files = rule_files(Path(repo["root"]) / ".actual" / "rules")
+        info["rules"] = {"path": ".actual/rules", "files": len(files), "count": 0 if not files else None, "errors": []}
+        if files and actual:
+            try:
+                parsed = cli_rule_set(files, actual)
+                info["rules"].update(count=parsed["documents"], errors=parsed["errors"])
+            except EvalError as exc:
+                problems.append(f"The Actual CLI couldn't read .actual/rules: {exc}.")
     if not claude:
         problems.append("Claude Code (`claude`) isn't on PATH; it runs both arms.")
     if not plugin_root:

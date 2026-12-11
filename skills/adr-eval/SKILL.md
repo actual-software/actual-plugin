@@ -27,7 +27,7 @@ Every command below runs the bundled `scripts/adr_eval.py` with `python3`, by it
 python3 "$EVAL" preflight --repo .
 ```
 
-It prints JSON. When `ok` is false, tell the person each entry of `problems` in plain words and stop: the arms need Claude Code (`claude`), a copy of the Actual.AI plugin with its hooks and, for an arm with ADRs, the Actual CLI (`actual`). `rules.count` is how many ADRs this repository's `.actual/rules/` holds. When `repo.dirty` is true, say before the estimate that the arms get the last commit, without the uncommitted changes.
+It prints JSON. When `ok` is false, tell the person each entry of `problems` in plain words and stop: the arms need Claude Code (`claude`), a copy of the Actual.AI plugin with its hooks and, for an arm with ADRs, the Actual CLI (`actual`). `rules.count` is how many ADRs the Actual CLI reads from this repository's `.actual/rules/`, which is how the plugin reads them in an arm. When `rules.errors` lists files, tell the person the CLI can't read them, with each one's `detail`: an arm with this repository's ADRs runs without them. When `repo.dirty` is true, say before the estimate that the arms get the last commit, without the uncommitted changes.
 
 ## Take the task
 
@@ -47,7 +47,7 @@ Ask one interactive question per arm, **Which ADRs should arm A get?** and **Whi
 2. **Another folder:** a folder of rule files, such as a rewritten set to compare.
 3. **No ADRs:** the plugin's hooks off for this arm, as a baseline. It's the recommended answer for arm B.
 
-For **Another folder**, take the path the person types. It must hold rule files the way `.actual/rules/` does: top-level `.md` files the Actual CLI wrote. ADR documents, such as the ones in `docs/adr/`, aren't rule files; `actual adr refresh` writes the rule files for them. Pass the answers as `--a` and `--b`: `repo`, `none` or the folder's path. The same set on both arms is allowed, and measures how much two runs differ on their own.
+For **Another folder**, take the path the person types. It must hold rule files the way `.actual/rules/` does: top-level `.md` files the Actual CLI wrote. ADR documents, such as the ones in `docs/adr/`, aren't rule files; `actual adr refresh` writes the rule files for them. `plan` and `start` read each arm's folder with the Actual CLI and stop, giving the CLI's reason for each file, on a folder it reads no ADRs from, such as rule files whose rule lines carry no ids (`- **MUST**: ...` where the CLI reads `- **R-0001-001** MUST: ...`); tell the person why in plain words and ask the arm question again. Pass the answers as `--a` and `--b`: `repo`, `none` or the folder's path. The same set on both arms is allowed, and measures how much two runs differ on their own.
 
 ## Show the estimate and ask
 
