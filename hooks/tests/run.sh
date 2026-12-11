@@ -4154,6 +4154,14 @@ else
 fi
 
 echo
+echo "=== adr-eval skill ==="
+if python3 -B "${TESTS_DIR}/adr_eval_test.py"; then
+  pass "adr-eval: counting, verdict, copies, arm environment and a stubbed pair"
+else
+  fail "adr-eval unit tests (python3 -B hooks/tests/adr_eval_test.py)"
+fi
+
+echo
 echo "=== Summary ==="
 printf '  %s passed, %s failed\n' "$pass_count" "$fail_count"
 [ "$fail_count" -eq 0 ]
