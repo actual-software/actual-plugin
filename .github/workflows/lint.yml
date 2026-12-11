@@ -31,3 +31,37 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: zizmor
         run: pipx run zizmor==1.33.1 --no-progress .github
+      - name: Error catalog covers the CLI it names
+        # skills/actual/references/error-catalog.md names the CLI release it covers. Every
+        # ActualError variant at that release's tag must be a summary-table row or be named
+        # under "Not in This Catalog". Exit codes aren't parsed; reviewers check those.
+        run: |
+          set -euo pipefail
+          catalog=skills/actual/references/error-catalog.md
+          version=$(sed -nE 's/^Covers actual CLI ([0-9]+\.[0-9]+\.[0-9]+)\.$/\1/p' "$catalog")
+          if [ "$(printf '%s\n' "$version" | grep -c .)" != 1 ]; then
+            echo "::error file=$catalog::Expected one line 'Covers actual CLI X.Y.Z.' naming a released CLI version"
+            exit 1
+          fi
+          enum=$(curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 30 \
+            "https://raw.githubusercontent.com/actual-software/actual-cli/v$version/src/error.rs") || {
+            echo "::error file=$catalog::Couldn't read actual CLI v$version. Name a released version in the 'Covers actual CLI X.Y.Z.' line."
+            exit 1
+          }
+          variants=$(printf '%s\n' "$enum" | sed -n '/^pub enum ActualError {/,/^}/p' | sed -nE 's/^    ([A-Z][A-Za-z0-9]*).*/\1/p' | sort -u)
+          if [ -z "$variants" ]; then
+            echo "::error::Found no ActualError variants in actual-cli v$version src/error.rs"
+            exit 1
+          fi
+          # The backticks match the list's literal `Name` markup; nothing should expand.
+          # shellcheck disable=SC2016
+          excluded=$(sed -n '/^## Not in This Catalog/,/^## /p' "$catalog" | sed -nE 's/^- `([A-Za-z0-9]+)`.*/\1/p')
+          missing=""
+          for v in $variants; do
+            grep -qE "^\| $v \|" "$catalog" || printf '%s\n' "$excluded" | grep -qx "$v" || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error file=$catalog::actual CLI $version's ActualError has variants the catalog neither lists in its summary table nor names under 'Not in This Catalog':$missing"
+            exit 1
+          fi
+          echo "All $(printf '%s\n' "$variants" | wc -l | tr -d ' ') ActualError variants of actual CLI $version are covered."
