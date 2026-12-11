@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "actual": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/hooks/mcp-server.sh",
+      "args": []
+    }
+  }
+}

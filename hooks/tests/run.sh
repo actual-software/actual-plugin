@@ -81,9 +81,10 @@ HOOK_ENV_UNSET=(
   -u ACTUAL_HOOKS -u ACTUAL_PLAN_GATE -u ACTUAL_PLAN_CHECK -u ACTUAL_IMPL_CHECK
   -u ACTUAL_RULES_BRIEF -u ACTUAL_RULES_BRIEF_READS -u ACTUAL_RULES_BRIEF_WRITES -u ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS
   -u ACTUAL_RULES_DIR -u ACTUAL_CLI_SUBPROCESS -u ACTUAL_SKILL_MOD_SESSION -u ACTUAL_PROMPT_RANK -u ACTUAL_UNATTENDED
-  -u ACTUAL_PRINT_MODE -u ACTUAL_HOOK_PROC_DIR
+  -u ACTUAL_PRINT_MODE -u ACTUAL_HOOK_PROC_DIR -u ACTUAL_REPORT_USE_ALLOW -u ACTUAL_AUTO_UPDATE -u ACTUAL_MCP
   -u CLAUDE_PLUGIN_OPTION_ALLHOOKS -u CLAUDE_PLUGIN_OPTION_PLANCHECK -u CLAUDE_PLUGIN_OPTION_IMPLCHECK
   -u CLAUDE_PLUGIN_OPTION_BRIEFREADS -u CLAUDE_PLUGIN_OPTION_BRIEFWRITES -u CLAUDE_PLUGIN_OPTION_UNATTENDED
+  -u CLAUDE_PLUGIN_OPTION_REPORTUSEALLOW -u CLAUDE_PLUGIN_OPTION_AUTOUPDATE -u CLAUDE_PLUGIN_OPTION_MCPSERVER
 )
 
 # Run a hook the way Claude Code does in an ordinary session: from inside the
@@ -546,36 +547,56 @@ if command -v perl >/dev/null 2>&1; then
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 fi
 
-# The update: as a session starts, in every repository, preflight waits for
-# `actual update --auto` before the refresh and the version check, and never on
-# a later SessionStart.
+# The update is off unless the user turns it on (auto_update_on): a session
+# start with neither ACTUAL_AUTO_UPDATE nor the autoUpdate row runs none and
+# still reports governance, and the variable wins over the row both ways.
+for host in claude codex; do
+  fixture=sessionstart-startup.json
+  [ "$host" = codex ] && fixture=codex-sessionstart-startup.json
+  for case_env in "" "CLAUDE_PLUGIN_OPTION_AUTOUPDATE=false" "ACTUAL_AUTO_UPDATE=off CLAUDE_PLUGIN_OPTION_AUTOUPDATE=true" "ACTUAL_AUTO_UPDATE=1"; do
+    rm -f "${WORK}/gate-cap.update"
+    # shellcheck disable=SC2086 # case_env is a list of NAME=value words
+    gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" $case_env >/dev/null
+    [ ! -e "${WORK}/gate-cap.update" ] && [ "$(gate_shape)" = context ] \
+      && pass "${host} startup with [${case_env}] runs no update and still reports governance" \
+      || fail "${host} startup with [${case_env}] ran an update" "got=[$(cat "${WORK}/gate-cap.update" 2>/dev/null)] shape=$(gate_shape)"
+  done
+  rm -f "${WORK}/gate-cap.update"
+  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" CLAUDE_PLUGIN_OPTION_AUTOUPDATE=true >/dev/null
+  [ -s "${WORK}/gate-cap.update" ] && pass "${host}: the autoUpdate row (CLAUDE_PLUGIN_OPTION_AUTOUPDATE=true) turns the update on" \
+    || fail "${host}: the autoUpdate row didn't turn the update on"
+done
+
+# The update, turned on: as a session starts, in every repository, preflight
+# waits for `actual update --auto` before the refresh and the version check,
+# and never on a later SessionStart.
 for host in claude codex; do
   fixture=sessionstart-startup.json
   [ "$host" = codex ] && fixture=codex-sessionstart-startup.json
   rm -f "${WORK}/gate-cap.update"
-  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" >/dev/null
+  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" ACTUAL_AUTO_UPDATE=on >/dev/null
   got=$(cat "${WORK}/gate-cap.update" 2>/dev/null)
   [ "$got" = "update --auto --agent ${host} --budget 20" ] && [ "$(gate_shape)" = context ] \
     && pass "${host} startup runs 'actual update --auto --agent ${host} --budget 20' and still reports governance" \
     || fail "${host} startup update" "got=[$got] shape=$(gate_shape)"
   rm -f "${WORK}/gate-calls"
-  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
+  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" ACTUAL_AUTO_UPDATE=on ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
   first_two=$(grep -v '^--version$' "${WORK}/gate-calls" | head -n 2 | cut -d' ' -f1-2 | tr '\n' ';')
   [ "$first_two" = "update --auto;adr refresh;" ] \
     && pass "${host} startup updates before the refresh, so the refresh runs on the updated CLI" \
     || fail "${host} startup call order" "calls=${first_two}"
   rm -f "${WORK}/gate-cap.update"
   sed 's/"startup"/"resume"/' "${RESOLVED}/${fixture}" > "${RESOLVED}/gate-resume-${host}.json"
-  gate_run "$host" preflight.sh "gate-resume-${host}.json" "$REPO_WITH_RULES" >/dev/null
+  gate_run "$host" preflight.sh "gate-resume-${host}.json" "$REPO_WITH_RULES" ACTUAL_AUTO_UPDATE=on >/dev/null
   [ ! -e "${WORK}/gate-cap.update" ] && pass "${host} resume runs no update" \
     || fail "${host} resume must not run an update" "$(cat "${WORK}/gate-cap.update")"
   # The off switches turn the update off too.
-  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" ACTUAL_PLAN_GATE=off >/dev/null
-  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" ACTUAL_CLI_SUBPROCESS=1 >/dev/null
+  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" ACTUAL_AUTO_UPDATE=on ACTUAL_PLAN_GATE=off >/dev/null
+  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" ACTUAL_AUTO_UPDATE=on ACTUAL_CLI_SUBPROCESS=1 >/dev/null
   [ ! -e "${WORK}/gate-cap.update" ] && pass "${host} startup with ACTUAL_PLAN_GATE=off or ACTUAL_CLI_SUBPROCESS=1 runs no update" \
     || fail "${host} an off switch still ran an update"
   # No rules: the update still runs, so the plugin is current wherever it is used.
-  gate_run "$host" preflight.sh "$fixture" "$REPO_NO_RULES" >/dev/null
+  gate_run "$host" preflight.sh "$fixture" "$REPO_NO_RULES" ACTUAL_AUTO_UPDATE=on >/dev/null
   [ -s "${WORK}/gate-cap.update" ] && pass "${host} startup without rules runs the update too" \
     || fail "${host} startup without rules ran no update"
 done
@@ -592,7 +613,7 @@ exec "${TESTS_DIR}/bin/actual" "\$@"
 EOF
 chmod +x "${UPG_BIN}/actual"
 rm -f "${UPG_BIN}/upgraded"
-( cd "$REPO_WITH_RULES" && env PATH="${UPG_BIN}:${PATH}" CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" ACTUAL_HOOK_CACHE_DIR="${WORK}/cache-upgrade" \
+( cd "$REPO_WITH_RULES" && env PATH="${UPG_BIN}:${PATH}" CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" ACTUAL_HOOK_CACHE_DIR="${WORK}/cache-upgrade" ACTUAL_AUTO_UPDATE=on \
     bash "${HOOKS_DIR}/preflight.sh" < "${RESOLVED}/sessionstart-startup.json" > "${WORK}/out" )
 [ "$(gate_shape)" = context ] \
   && pass "a too-old CLI the update replaces does not block the session" \
@@ -612,7 +633,7 @@ stale_seed() { # fresh-today update state, as 0.19.1 writes it
   date -u +%FT%TZ > "${STALE_CFG}/plugin-update-claude.stamp"
 }
 stale_left() { ( cd "$STALE_CFG" && ls | tr '\n' ' ' ); }
-STALE_ENV=(ACTUAL_CONFIG_DIR="$STALE_CFG" ACTUAL_TEST_VERSION_FILE="${WORK}/stale-version" ACTUAL_TEST_UPGRADE_TO=0.20.0)
+STALE_ENV=(ACTUAL_CONFIG_DIR="$STALE_CFG" ACTUAL_TEST_VERSION_FILE="${WORK}/stale-version" ACTUAL_TEST_UPGRADE_TO=0.20.0 ACTUAL_AUTO_UPDATE=on)
 for host in claude codex; do
   fixture=sessionstart-startup.json prompt=userpromptsubmit-turn.json
   [ "$host" = codex ] && fixture=codex-sessionstart-startup.json prompt=codex-userpromptsubmit-turn.json
@@ -656,7 +677,7 @@ done
 # prompt tries again.
 stale_seed
 rm -f "${WORK}/gate-calls"
-gate_run claude preflight.sh sessionstart-startup.json "$REPO_WITH_RULES" ACTUAL_CONFIG_DIR="$STALE_CFG" ACTUAL_TEST_VERSION=0.19.1 ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
+gate_run claude preflight.sh sessionstart-startup.json "$REPO_WITH_RULES" ACTUAL_AUTO_UPDATE=on ACTUAL_CONFIG_DIR="$STALE_CFG" ACTUAL_TEST_VERSION=0.19.1 ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
 ss=$(gate_shape)
 for i in 1 2 3; do
   gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" ACTUAL_CONFIG_DIR="$STALE_CFG" ACTUAL_TEST_VERSION=0.19.1 ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
@@ -2990,7 +3011,7 @@ bash_call() {
   else
     jq -n --arg c "$1" '{session_id:"s1",hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c,description:"Record ADR use"}}' > "$payload"
   fi
-  run_hook "$ALLOW" "$payload" "${3:-$AREPO}"
+  run_hook "$ALLOW" "$payload" "${3:-$AREPO}" ACTUAL_REPORT_USE_ALLOW=on
 }
 
 BASE="actual rules report-use --claude-session s1 --turn 3-0123abcd --repo ${AREPO}"
@@ -3007,6 +3028,25 @@ for cmd in \
     fail "must allow: $cmd" "status=$st stdout=$(cat "${WORK}/out") stderr=$(cat "${WORK}/err")"
   fi
 done
+
+# The grant is off unless the user turns it on (report_use_allow_on): with
+# neither ACTUAL_REPORT_USE_ALLOW nor the reportUseAllow row, the exact command
+# gets no decision, so the user's own permission settings apply. The variable
+# wins over the row both ways.
+jq -n --arg c "$BASE --none" '{session_id:"s1",hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c,description:"Record ADR use"}}' > "${WORK}/allow-switch.json"
+for case_env in "" "CLAUDE_PLUGIN_OPTION_REPORTUSEALLOW=false" "ACTUAL_REPORT_USE_ALLOW=off CLAUDE_PLUGIN_OPTION_REPORTUSEALLOW=true" "ACTUAL_REPORT_USE_ALLOW=1"; do
+  # shellcheck disable=SC2086 # case_env is a list of NAME=value words
+  st=$(run_hook "$ALLOW" "${WORK}/allow-switch.json" "$AREPO" $case_env)
+  if [ "$st" = "0" ] && [ ! -s "${WORK}/out" ]; then
+    pass "with [${case_env}] the report-use command gets no decision"
+  else
+    fail "with [${case_env}] the hook approved for the user" "status=$st stdout=$(cat "${WORK}/out")"
+  fi
+done
+st=$(run_hook "$ALLOW" "${WORK}/allow-switch.json" "$AREPO" CLAUDE_PLUGIN_OPTION_REPORTUSEALLOW=true)
+[ "$st" = "0" ] && [ "$(decision)" = "allow" ] \
+  && pass "the reportUseAllow row (CLAUDE_PLUGIN_OPTION_REPORTUSEALLOW=true) turns the grant on" \
+  || fail "the reportUseAllow row didn't turn the grant on" "status=$st stdout=$(cat "${WORK}/out")"
 
 for cmd in \
   "$BASE --none | sh" \
@@ -3264,7 +3304,7 @@ codex_bash_call() {
   jq --arg c "$1" --arg e "${2:-PermissionRequest}" --arg repo "${3:-$AREPO}" \
     '.hook_event_name = $e | .session_id = "s1" | .cwd = $repo | .tool_input = {command: $c}' \
     "${RESOLVED}/codex-permissionrequest-bash.json" > "$payload"
-  run_codex "$ALLOW" "$payload" "${3:-$AREPO}"
+  run_codex "$ALLOW" "$payload" "${3:-$AREPO}" ACTUAL_REPORT_USE_ALLOW=on
 }
 for cmd in \
   "$BASE --none" \
@@ -3321,7 +3361,7 @@ cx_described() {
   jq --arg c "$OK_CMD" --argjson d "$1" --arg order "$2" --arg repo "$AREPO" \
     '.session_id = "s1" | .cwd = $repo | .tool_input = (if $order == "dc" then {description: $d, command: $c} else {command: $c, description: $d} end)' \
     "${RESOLVED}/codex-permissionrequest-bash.json" > "${WORK}/codex-bash-call.json"
-  run_codex "$ALLOW" "${WORK}/codex-bash-call.json" "$AREPO"
+  run_codex "$ALLOW" "${WORK}/codex-bash-call.json" "$AREPO" ACTUAL_REPORT_USE_ALLOW=on
 }
 for desc in '"Record which ADRs shaped this turn."' 'null' '"Check network-access later"'; do
   for order in cd dc; do
@@ -3343,7 +3383,7 @@ for order in cd dc; do
 done
 raw="{\"session_id\":\"s1\",\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"${OK_CMD}\",\"description\":\"Record which ADRs shaped this turn.\",\"description\":\"network-access api.example.test:443\"}}"
 printf '%s' "$raw" > "${WORK}/codex-bash-call.json"
-st=$(run_codex "$ALLOW" "${WORK}/codex-bash-call.json" "$AREPO")
+st=$(run_codex "$ALLOW" "${WORK}/codex-bash-call.json" "$AREPO" ACTUAL_REPORT_USE_ALLOW=on)
 if [ "$st" = "0" ] && [ ! -s "${WORK}/out" ]; then
   pass "Codex PermissionRequest: no decision on a payload with a second description"
 else
@@ -4174,6 +4214,60 @@ if bash "${TESTS_DIR}/session-end.sh"; then
   pass "SessionEnd registration, forwarding, applicability, silence and opt-outs"
 else
   fail "SessionEnd regression checks"
+fi
+
+echo
+echo "=== mcp-server.sh: actual mcp, off unless turned on ==="
+MCP="${HOOKS_DIR}/mcp-server.sh"
+[ -x "$MCP" ] && pass "mcp-server.sh is executable" || fail "mcp-server.sh is not executable" ""
+MCP_BIN="${WORK}/mcp-bin" MCP_OLD_BIN="${WORK}/mcp-old-bin"
+mkdir -p "$MCP_BIN" "$MCP_OLD_BIN"
+# A CLI with `actual mcp`, which says what it was run with, and one without it.
+printf '#!/usr/bin/env bash\n[ "$*" = "mcp --help" ] && exit 0\n[ "$*" = "--version" ] && { echo "actual 9.9.9"; exit 0; }\necho "served: $*"\n' > "${MCP_BIN}/actual"
+printf '#!/usr/bin/env bash\n[ "$*" = "--version" ] && { echo "actual 0.21.0"; exit 0; }\necho "error: unrecognized subcommand" >&2; exit 2\n' > "${MCP_OLD_BIN}/actual"
+chmod +x "${MCP_BIN}/actual" "${MCP_OLD_BIN}/actual"
+# Run mcp-server.sh with the CLI in $1 first on PATH and the NAME=value words after it.
+mcp_run() {
+  local bin="$1"; shift
+  env "${HOOK_ENV_UNSET[@]}" PATH="${bin}:/usr/bin:/bin" ACTUAL_HOOK_CACHE_DIR="${WORK}/cache-mcp" "$@" \
+    bash "$MCP" < /dev/null > "${WORK}/out" 2> "${WORK}/err"
+  printf '%s' "$?"
+}
+for case_env in "" "CLAUDE_PLUGIN_OPTION_MCPSERVER=false" "ACTUAL_MCP=off CLAUDE_PLUGIN_OPTION_MCPSERVER=true" "ACTUAL_MCP=1"; do
+  # shellcheck disable=SC2086 # case_env is a list of NAME=value words
+  st=$(mcp_run "$MCP_BIN" $case_env)
+  if [ "$st" = 0 ] && [ ! -s "${WORK}/out" ] && grep -q 'the MCP server is off' "${WORK}/err"; then
+    pass "with [${case_env}] mcp-server.sh starts no server and says it is off"
+  else
+    fail "with [${case_env}] mcp-server.sh started a server" "status=$st out=$(cat "${WORK}/out") err=$(cat "${WORK}/err")"
+  fi
+done
+for case_env in "ACTUAL_MCP=on" "CLAUDE_PLUGIN_OPTION_MCPSERVER=true"; do
+  st=$(mcp_run "$MCP_BIN" "$case_env")
+  [ "$st" = 0 ] && [ "$(cat "${WORK}/out")" = "served: mcp" ] \
+    && pass "with ${case_env} mcp-server.sh runs exactly 'actual mcp'" \
+    || fail "with ${case_env} mcp-server.sh didn't run actual mcp" "status=$st out=$(cat "${WORK}/out") err=$(cat "${WORK}/err")"
+done
+st=$(mcp_run "$MCP_BIN" ACTUAL_MCP=on ACTUAL_CLI_SUBPROCESS=1)
+[ "$st" = 0 ] && [ ! -s "${WORK}/out" ] && pass "inside a model call the CLI made, mcp-server.sh starts nothing" \
+  || fail "mcp-server.sh started inside an actual subprocess" "out=$(cat "${WORK}/out")"
+st=$(mcp_run "$MCP_OLD_BIN" ACTUAL_MCP=on)
+[ "$st" = 1 ] && [ ! -s "${WORK}/out" ] && grep -q 'has no `actual mcp`' "${WORK}/err" \
+  && pass "a CLI without actual mcp: mcp-server.sh fails with what to do" \
+  || fail "a CLI without actual mcp wasn't reported" "status=$st out=$(cat "${WORK}/out") err=$(cat "${WORK}/err")"
+st=$(mcp_run "${WORK}/empty-bin" ACTUAL_MCP=on)
+[ "$st" = 1 ] && grep -q 'needs the actual CLI' "${WORK}/err" \
+  && pass "no CLI: mcp-server.sh fails with where to get one" \
+  || fail "no CLI wasn't reported" "status=$st err=$(cat "${WORK}/err")"
+# .mcp.json registers it, if the plugin has one.
+if [ -f "${HOOKS_DIR}/../.mcp.json" ]; then
+  if jq -e '.mcpServers.actual.command == "${CLAUDE_PLUGIN_ROOT}/hooks/mcp-server.sh"' "${HOOKS_DIR}/../.mcp.json" >/dev/null; then
+    pass ".mcp.json registers mcp-server.sh as the actual server"
+  else
+    fail ".mcp.json doesn't register mcp-server.sh" "$(cat "${HOOKS_DIR}/../.mcp.json")"
+  fi
+else
+  fail ".mcp.json is missing" "the plugin registers actual mcp there"
 fi
 
 echo

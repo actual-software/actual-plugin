@@ -28,6 +28,7 @@ The hook scripts are shared, so the two manifests carry one version, and a pull 
 - `.claude-plugin/`
 - `.codex-plugin/`
 - `assets/`, which the Codex manifest names for its logo
+- `.mcp.json`, which registers the MCP server (`hooks/mcp-server.sh`)
 
 When the plugin gains another component either agent loads, such as an `agents/` directory or a `.mcp.json`, add its path to this list.
 
