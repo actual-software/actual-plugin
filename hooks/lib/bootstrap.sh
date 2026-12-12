@@ -634,6 +634,39 @@ adr_refresh_step() {
   return 0
 }
 
+# Keep every usable legacy name, including directories with pending reports.
+# Count bytes in the final component: the news prefix is longer than the
+# stamp and lock prefixes. Only an oversized name costs a git invocation.
+adr_refresh_path() {
+  local LC_ALL=C file name digest
+  file=$(cache_path "$1" "$2") || return 1
+  name=${file##*/}
+  if [ "${#name}" -le 255 ]; then
+    printf '%s' "$file"
+    return 0
+  fi
+  # Hash the full root outside the checkout so even a SHA-256 repository
+  # gets the same identifier. No -w: git writes no object. Legacy absolute
+  # paths start with _s, so h- cannot alias one.
+  digest=$(
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_DEFAULT_HASH GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+    printf '%s' "$2" | GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / hash-object --stdin 2>/dev/null
+  ) || return 1
+  [[ $digest =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s/%s-h-%s' "${file%/*}" "$1" "$digest"
+}
+
+# A stamp name can use all 255 bytes. Give the temporary file its own short
+# name in the same directory so publication is still an atomic rename.
+adr_refresh_store_stamp() {
+  local dir="${1%/*}" tmp
+  mkdir -p "$dir" && [ -O "$dir" ] && chmod 700 "$dir" || return 1
+  tmp=$(mktemp "$dir/.refresh.XXXXXX") || return 1
+  printf '%s\n' "$2" >"$tmp" && mv -f "$tmp" "$1" && return 0
+  rm -f "$tmp"
+  return 1
+}
+
 # Fails when tier $1 is tool and a hook started a refresh of this checkout less
 # than the window above ago; otherwise records that one starts now. The stamp
 # holds the start in epoch seconds, read with a builtin; bash 3.2 (macOS) has no
@@ -648,27 +681,26 @@ adr_refresh_step() {
 adr_refresh_stamp() {
   local every="${ACTUAL_ADR_REFRESH_EVERY:-$ADR_REFRESH_TOOL_EVERY_DEFAULT}" file now lock=""
   case "$every" in ''|*[!0-9]*) every=$ADR_REFRESH_TOOL_EVERY_DEFAULT ;; esac
-  file=$(cache_path refreshed-at "$ADR_REFRESH_ROOT") || return 0
+  file=$(adr_refresh_path refreshed-at "$ADR_REFRESH_ROOT") || return 0
   printf -v now '%(%s)T' -1 2>/dev/null || now=$(date +%s 2>/dev/null) || return 0
   case "$now" in ''|*[!0-9]*) return 0 ;; esac
   if [ "$1" = tool ] && [ "$every" -gt 0 ]; then
     adr_refresh_recent "$file" "$now" "$every" && return 1
-    lock=$(cache_path refresh-lock "$ADR_REFRESH_ROOT") || return 0
+    # Equal-length prefixes: reuse the stamp's exact key without hashing twice.
+    lock="${file%/*}/refresh-lock-${file##*/refreshed-at-}"
     # The cache directory is made only when the lock can't be.
     if ! mkdir "$lock" 2>/dev/null \
        && ! { mkdir -p "${lock%/*}" && chmod 700 "${lock%/*}" && mkdir "$lock"; } 2>/dev/null; then
-      if [ -L "$lock" ] || { [ -e "$lock" ] && { [ ! -d "$lock" ] || [ ! -O "$lock" ] \
-           || [ ! -O "${lock%/*}" ]; }; }; then
-        # Not this user's lock directory in a cache directory this user owns,
-        # so nothing to wait for: go on without one. A lock someone else
-        # planted could never be cleared.
-        lock=""
-      else
+      if [ ! -L "$lock" ] && [ -d "$lock" ] && [ -O "$lock" ] && [ -O "${lock%/*}" ]; then
         [ -w "${lock%/*}" ] || return 0
-        # Only a lock left behind by a killed hook is removed.
+        # The path can change after find. Only try to remove an empty
+        # directory, never any files in a replacement lock.
         [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
         return 1
       fi
+      # No usable lock after the retry. A competing hook may have published
+      # and removed it already. Recheck the stamp below before failing open.
+      lock=""
     fi
     # The hook that held the lock may have written the stamp in a later second
     # than this one read the clock, which the check would take for a clock set
@@ -680,7 +712,7 @@ adr_refresh_stamp() {
       return 1
     fi
   fi
-  store_cli_verdict "$file" "$now"
+  adr_refresh_store_stamp "$file" "$now" 2>/dev/null || true
   [ -z "$lock" ] || rmdir "$lock" 2>/dev/null
   return 0
 }
@@ -728,7 +760,7 @@ adr_refresh_has_news() {
 # one per checkout, keyed by its root, under the plugin's cache directory.
 adr_refresh_news_dir() {
   [ -n "$1" ] || return 1
-  cache_path adr-refresh-news "$1"
+  adr_refresh_path adr-refresh-news "$1"
 }
 
 # Keep the last step's report for the next hook that hands news to the agent,

@@ -3564,6 +3564,129 @@ throttled() {
   KEEP_CACHE=1 run_hook "$script" "$payload" "$dir" ACTUAL_ADR_REFRESH_EVERY= ACTUAL_TEST_CALLS="$RCALLS" "$@" >/dev/null
 }
 stamp_at() { printf '%s\n' "$1" > "$(ls "${WORK}"/cache/refreshed-at-*)"; }
+
+# Long checkout paths (#194). Count the escaped separators and underscores
+# in the physical test directory too, so the same boundaries work on macOS.
+refresh_root_of_size() {
+  local LC_ALL=C root="${WORK}/refresh fixtures/long_checkout_paths/" key
+  key=${root//_/_u}
+  key=${key//\//_s}
+  printf '%s%0*d' "$root" "$(($1 - ${#key}))" 0
+}
+for host in claude codex; do
+  read_fixture=$READ_PAYLOAD prompt_fixture=$TS_PAYLOAD
+  if [ "$host" = codex ]; then
+    read_fixture="${RESOLVED}/codex-posttooluse-bash-cat.json"
+    prompt_fixture="${RESOLVED}/codex-userpromptsubmit-turn.json"
+  fi
+  for size in 238 239 241 242 243 301; do
+    root=$(refresh_root_of_size "$size")
+    git init -q "$root" || exit 1
+    rm -rf "${WORK}/cache"; rm -f "$RCALLS"
+    for i in 1 2; do
+      throttled "${HOOKS_DIR}/rules-brief.sh" "$read_fixture" "$root" ACTUAL_HOOK_HOST="$host" ACTUAL_TEST_REFRESH=news
+    done
+    calls=$(refreshes)
+    queued=$(find "${WORK}/cache" -name 'report.*' -type f | wc -l)
+    throttled "${HOOKS_DIR}/turn-start.sh" "$prompt_fixture" "$root" ACTUAL_HOOK_HOST="$host"
+    first=$(prompt_context)
+    throttled "${HOOKS_DIR}/turn-start.sh" "$prompt_fixture" "$root" ACTUAL_HOOK_HOST="$host"
+    if [ "$calls" = 1 ] && [ "$queued" -eq 1 ] && [[ "$first" == *"wrote 1 rule file"* ]] && [ -z "$(prompt_context)" ]; then
+      pass "$host: $size-byte key refreshes once and delivers news once"
+    else
+      fail "$host: $size-byte key must throttle and keep news" "calls=$calls queued=$queued first=$first"
+    fi
+  done
+done
+
+# An existing 255-byte news directory must remain readable across upgrades.
+root=$(refresh_root_of_size 238)
+key=${root//_/_u}
+legacy="${WORK}/cache/adr-refresh-news-${key//\//_s}"
+mkdir -p "$legacy"
+printf '%s\n' '{"message": "Before upgrade"}' > "$legacy/report.old"
+throttled "${HOOKS_DIR}/turn-start.sh" "$TS_PAYLOAD" "$root"
+if [[ "$(prompt_context)" == *"Before upgrade"* ]] && [ ! -e "$legacy/report.old" ]; then
+  pass "a pending report at the legacy filename limit survives an upgrade"
+else
+  fail "legacy refresh news was stranded"
+fi
+
+# Simulate mkdir failing even though the cache parent is writable.
+if ACTUAL_HOOK_CACHE_DIR="${WORK}/mkdir-failure" bash -c '
+  . "$1"; ADR_REFRESH_ROOT="$2"
+  mkdir() { case "$1" in *refresh-lock-*) return 1 ;; esac; command mkdir "$@"; }
+  adr_refresh_stamp tool' _ "${HOOKS_DIR}/lib/bootstrap.sh" "$REPO_WITH_RULES"; then
+  pass "a failed mkdir without a competing lock permits refresh"
+else
+  fail "a missing lock was mistaken for a concurrent refresh"
+fi
+
+# Replace the stale directory after find observes its age but before cleanup.
+# The old observation never authorizes deleting the new directory's contents.
+if ACTUAL_HOOK_CACHE_DIR="${WORK}/replaced" bash -c '
+  . "$1"; ADR_REFRESH_ROOT="$2"
+  path=$(cache_path refresh-lock "$2")
+  mkdir -p "$path" && touch -t 200001010000 "$path" || exit 1
+  find() {
+    command find "$@" || return 1
+    rmdir "$path" && mkdir "$path" && printf replacement > "$path/owner"
+  }
+  ! adr_refresh_stamp tool && [ -f "$path/owner" ] && [ "$(<"$path/owner")" = replacement ]' _ \
+  "${HOOKS_DIR}/lib/bootstrap.sh" "$REPO_WITH_RULES"; then
+  pass "stale lock cleanup leaves a replacement worker's files intact"
+else
+  fail "stale lock cleanup removed the replacement worker's claim"
+fi
+
+# A worker may have finished between our failed mkdir and the lock check.
+if ACTUAL_HOOK_CACHE_DIR="${WORK}/finished" bash -c '
+  . "$1"; ADR_REFRESH_ROOT="$2"
+  mkdir() {
+    case "$1" in
+      *refresh-lock-*) date +%s > "$(cache_path refreshed-at "$ADR_REFRESH_ROOT")"; return 1 ;;
+    esac
+    command mkdir "$@"
+  }
+  command mkdir "$ACTUAL_HOOK_CACHE_DIR"
+  ! adr_refresh_stamp tool' _ "${HOOKS_DIR}/lib/bootstrap.sh" "$REPO_WITH_RULES"; then
+  pass "a vanished lock with a fresh stamp still suppresses a second refresh"
+else
+  fail "a completed refresh was repeated after the lock disappeared"
+fi
+
+for failure in git mktemp mv; do
+  if ACTUAL_HOOK_CACHE_DIR="${WORK}/failed-$failure" bash -c '
+    . "$1"; ADR_REFRESH_ROOT="$2"
+    case "$3" in
+      git) git() { return 1; } ;;
+      mktemp) mktemp() { return 1; } ;;
+      mv) mv() { return 1; } ;;
+    esac
+    mkdir "$ACTUAL_HOOK_CACHE_DIR"
+    adr_refresh_stamp tool && [ -z "$(ls -A "$ACTUAL_HOOK_CACHE_DIR")" ]' _ \
+    "${HOOKS_DIR}/lib/bootstrap.sh" "$(refresh_root_of_size 301)" "$failure"; then
+    pass "a failed $failure permits refresh without a partial stamp or lock"
+  else
+    fail "refresh cache failure: $failure"
+  fi
+done
+
+# The names differ only in their last byte. Each is short in characters
+# but long in bytes. A shared stamp or news directory would lose one report.
+wide="${WORK}/$(printf '界%.0s' {1..50})/$(printf '界%.0s' {1..50})"
+rm -rf "${WORK}/cache"; rm -f "$RCALLS"
+for suffix in a b a b; do
+  git init -q "$wide$suffix" || exit 1
+  throttled "${HOOKS_DIR}/rules-brief.sh" "$READ_PAYLOAD" "$wide$suffix" ACTUAL_TEST_REFRESH=news
+done
+if [ "$(refreshes)" = 2 ] && [ "$(find "${WORK}/cache" -type d -name 'adr-refresh-news-*' | wc -l)" -eq 2 ]; then
+  pass "multibyte checkout paths keep independent refresh windows and news"
+else
+  fail "long multibyte checkout paths shared or lost refresh state"
+fi
+# End long checkout tests.
+
 rm -rf "${WORK}/cache"; rm -f "$RCALLS"
 throttled "${HOOKS_DIR}/rules-brief.sh" "$READ_PAYLOAD" "$REPO_WITH_RULES"
 throttled "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/pretooluse-edit-governed.json" "$REPO_WITH_RULES"
@@ -3614,12 +3737,14 @@ else
 fi
 # Hooks racing on an open window: exactly one starts it.
 race_bad=0
-for round in 1 2 3; do
+for round in 1 2 3 4 5 6; do
   race_dir="${WORK}/race-${round}"; mkdir -p "$race_dir"
+  race_root="${race_dir}/repo"
+  [ "$round" -le 3 ] || race_root=$(refresh_root_of_size 301)
   for i in $(seq 1 16); do
     ACTUAL_HOOK_CACHE_DIR="${race_dir}/cache" ACTUAL_ADR_REFRESH_EVERY=300 \
       bash -c '. "$1"; ADR_REFRESH_ROOT="$2"; adr_refresh_stamp tool && echo start' _ \
-      "${HOOKS_DIR}/lib/bootstrap.sh" "${race_dir}/repo" >"${race_dir}/out.${i}" &
+      "${HOOKS_DIR}/lib/bootstrap.sh" "$race_root" >"${race_dir}/out.${i}" &
   done
   wait
   [ "$(cat "${race_dir}"/out.* | grep -c start)" = 1 ] || race_bad=$((race_bad + 1))
@@ -3627,7 +3752,7 @@ done
 if [ "$race_bad" = 0 ]; then
   pass "sixteen hooks racing on an open window start one refresh"
 else
-  fail "concurrent tool hooks must start exactly one refresh" "rounds with more or fewer than one: ${race_bad} of 3"
+  fail "concurrent tool hooks must start exactly one refresh" "rounds with more or fewer than one: ${race_bad} of 6"
 fi
 # A file or a dangling link where the lock directory goes doesn't hold refreshes back.
 lock_bad=0
@@ -3650,14 +3775,16 @@ fi
 # A batch of parallel Reads when the window has just run out, the case a
 # session meets: ten whole hooks at once start one refresh between them.
 race_bad=0
-for round in 1 2 3; do
+for round in 1 2 3 4 5 6; do
+  race_root=$REPO_WITH_RULES
+  [ "$round" -le 3 ] || race_root=$(refresh_root_of_size 301)
   rm -rf "${WORK}/cache"; rm -f "$RCALLS"
-  throttled "${HOOKS_DIR}/rules-brief.sh" "$READ_PAYLOAD" "$REPO_WITH_RULES"
+  throttled "${HOOKS_DIR}/rules-brief.sh" "$READ_PAYLOAD" "$race_root"
   stamp_at "$(( $(date +%s) - 400 ))"
   rm -f "$RCALLS"
   for i in $(seq 1 10); do
-    ( cd "$REPO_WITH_RULES" && env "${HOOK_ENV_UNSET[@]}" PATH="${TESTS_DIR}/bin:${PATH}" \
-        CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" \
+    ( cd "$race_root" && env "${HOOK_ENV_UNSET[@]}" PATH="${TESTS_DIR}/bin:${PATH}" \
+        CLAUDE_PROJECT_DIR="$race_root" ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" \
         ACTUAL_ADR_REFRESH_EVERY= ACTUAL_TEST_CALLS="$RCALLS" \
         bash "${HOOKS_DIR}/rules-brief.sh" < "$READ_PAYLOAD" >/dev/null 2>&1 ) &
   done
@@ -3667,7 +3794,7 @@ done
 if [ "$race_bad" = 0 ]; then
   pass "ten Read hooks at once, just after the window ran out, start one refresh"
 else
-  fail "parallel Reads on an expired window must start exactly one refresh" "rounds with more or fewer than one: ${race_bad} of 3"
+  fail "parallel Reads on an expired window must start exactly one refresh" "rounds with more or fewer than one: ${race_bad} of 6"
 fi
 # A lock on an expired window, over two Reads: one another hook holds, or
 # one left half a minute ago, keeps both back; one a killed hook left two
