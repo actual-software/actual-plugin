@@ -139,12 +139,30 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+
       - name: Download the release notes
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: release-notes
           path: ${{ runner.temp }}/notes
+
+      - name: Build the plugin archive and checksums
+        run: |
+          mkdir "$RUNNER_TEMP/dist"
+          git archive --format=tar.gz --prefix="actual-plugin-$GITHUB_REF_NAME/" \
+            -o "$RUNNER_TEMP/dist/actual-plugin-$GITHUB_REF_NAME.tar.gz" "$GITHUB_SHA"
+          (cd "$RUNNER_TEMP/dist" && sha256sum -- *.tar.gz > SHA256SUMS)
+
+      - name: Attest the release files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/dist/*
 
       - name: Create GitHub Release
         env:
@@ -154,4 +172,36 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
             --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
-            --verify-tag
+            --verify-tag \
+            "$RUNNER_TEMP"/dist/*
+
+  sign-release:
+    name: Sign Release
+    needs: [check, github-release]
+    if: needs.check.outputs.publish == 'true' && needs.check.outputs.is-stable == 'true' && vars.RELEASE_SIGNING_KMS_KEY != ''
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3
+        with:
+          workload_identity_provider: ${{ vars.RELEASE_SIGNING_WIF_PROVIDER }}
+          service_account: ${{ vars.RELEASE_SIGNING_SERVICE_ACCOUNT }}
+
+      - name: Sign SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KMS_KEY: ${{ vars.RELEASE_SIGNING_KMS_KEY }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS --dir "$RUNNER_TEMP/sign"
+          python3 .github/scripts/minisign_kms.py "$RUNNER_TEMP/sign/SHA256SUMS" "$GITHUB_REF_NAME" \
+            release-keys/primary.pub > "$RUNNER_TEMP/sign/SHA256SUMS.minisig"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "$RUNNER_TEMP/sign/SHA256SUMS.minisig"
