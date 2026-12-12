@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- In deeply nested checkouts, tool calls now refresh rules once per configured interval and keep update messages for the next prompt. Previously, long paths could cause repeated or skipped refreshes and lost messages (#194). See [The rule file refresh](https://docs.actual.ai/plugin/hooks#the-rule-file-refresh)
+
 ## [3.7.9] - 2026-12-11
 
 ### Changed
