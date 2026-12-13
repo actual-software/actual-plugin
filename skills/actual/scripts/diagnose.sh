@@ -85,8 +85,12 @@ check_env_var "ACTUAL_API_URL"
 
 section "Configuration"
 
-if command -v actual >/dev/null 2>&1; then
-  config_path=$(actual config path 2>&1) || config_path="(could not determine)"
+check_config_file() {
+  local config_path
+  if ! config_path=$(actual config path 2>/dev/null); then
+    info "Config path: (could not determine)"
+    return 0
+  fi
   info "Config path: $config_path"
 
   if [ -f "$config_path" ]; then
@@ -107,6 +111,10 @@ if command -v actual >/dev/null 2>&1; then
   else
     info "Config file does not exist (using defaults)"
   fi
+}
+
+if command -v actual >/dev/null 2>&1; then
+  check_config_file
 
   # Show config (non-sensitive fields only)
   config_output=$(actual config show 2>&1) || config_output="(could not read config)"
@@ -161,12 +169,14 @@ check_output_file ".cursor/rules/actual-policies.mdc" "cursor-rules"
 
 section "Git Repository"
 
-if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+if command -v git >/dev/null 2>&1 && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
   pass "Inside a git repository"
-  branch=$(git branch --show-current 2>/dev/null) || branch="(detached HEAD)"
-  info "Branch: $branch"
+  branch=$(git branch --show-current 2>/dev/null) || branch=""
+  info "Branch: ${branch:-(detached HEAD)}"
   remote=$(git remote get-url origin 2>/dev/null) || remote="(no origin remote)"
   info "Origin: $remote"
+elif [ "$(git rev-parse --is-bare-repository 2>/dev/null)" = true ]; then
+  info "Bare git repository (no working tree)"
 else
   info "Not inside a git repository (analysis caching will be disabled)"
 fi

@@ -4286,6 +4286,14 @@ else
 fi
 
 echo
+echo "=== Diagnostics ==="
+if bash "${TESTS_DIR}/diagnose.sh"; then
+  pass "Configuration and Git diagnostics"
+else
+  fail "Diagnostic regression checks"
+fi
+
+echo
 echo "=== Summary ==="
 printf '  %s passed, %s failed\n' "$pass_count" "$fail_count"
 [ "$fail_count" -eq 0 ]
