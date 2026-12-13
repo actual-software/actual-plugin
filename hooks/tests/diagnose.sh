@@ -13,7 +13,7 @@ cat > "$WORK/bin/actual" <<'MOCK'
 case "$*" in
   --version) echo "actual mock" ;;
   auth|status) echo ok ;;
-  "config path") echo "$CONFIG_PATH"; exit "$LOOKUP_STATUS" ;;
+  "config path") echo "warning: mock" >&2; echo "$CONFIG_PATH"; exit "$LOOKUP_STATUS" ;;
   "config show") echo "mock configuration" ;;
   *) exit 1 ;;
 esac
@@ -44,6 +44,7 @@ touch "$CONFIG_PATH"
 chmod 600 "$CONFIG_PATH"
 diagnose "$WORK/repo"
 check "existing config" "Config file permissions: 600 (secure)" "using defaults"
+check "lookup warning is not the path" "Config path: $CONFIG_PATH" "warning: mock"
 check "normal branch" "Branch: diagnostic-test" "detached HEAD"
 
 CONFIG_PATH="$WORK/missing"
@@ -53,6 +54,7 @@ check "missing config" "Config file does not exist (using defaults)" "Config fil
 LOOKUP_STATUS=1
 diagnose "$WORK/repo"
 check "failed lookup" "Config path: (could not determine)" "Config file"
+check "failed lookup names the command to run" "Run \`actual config path\` to see why" "Config file"
 check "config show still runs" "mock configuration" "using defaults"
 
 git -C "$WORK/repo" checkout -q --detach

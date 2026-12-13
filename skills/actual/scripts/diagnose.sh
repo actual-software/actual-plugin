@@ -89,6 +89,7 @@ check_config_file() {
   local config_path
   if ! config_path=$(actual config path 2>/dev/null); then
     info "Config path: (could not determine)"
+    info "Run \`actual config path\` to see why"
     return 0
   fi
   info "Config path: $config_path"
