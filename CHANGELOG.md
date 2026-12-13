@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - If `CLICOLOR_FORCE` is set in your environment, even to `0`, and a check can't run with your settings (for example `ACTUAL_IMPL_CHECK_MAX_ROUNDS=0`), your plan or turn now goes through with a note that it wasn't checked. Before, the check blocked the plan, or blocked the end of every turn with no limit, and showed color codes as the reason. Thanks @Shreyas2409 (#190). See [Fail-open behavior](https://docs.actual.ai/plugin/hooks#fail-open-behavior)
 - The Actual skill's diagnostics distinguish a failed config path lookup from a missing file, label detached HEAD, and recognize bare Git repositories. See [Actual skill](https://docs.actual.ai/plugin/skills/actual)
-- In deeply nested checkouts, tool calls now refresh rules once per configured interval and keep update messages for the next prompt. Previously, long paths could cause repeated or skipped refreshes and lost messages (#194). See [The rule file refresh](https://docs.actual.ai/plugin/hooks#the-rule-file-refresh)
+- In a checkout with a long path, tool calls now refresh the rule files at most once per five-minute window (or the interval you set with `ACTUAL_ADR_REFRESH_EVERY`), and what a refresh has for your agent, such as rule files written or removed, reaches it at the next prompt or session start. Before, at such a path tool calls refreshed on every call or never, and that news never reached your agent. Thanks @abhipatel27 (#194). See [The rule file refresh](https://docs.actual.ai/plugin/hooks#the-rule-file-refresh)
 
 ## [3.7.10] - 2026-12-12
 
