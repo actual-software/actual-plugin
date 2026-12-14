@@ -1,7 +1,8 @@
 name: Release
 
 # A v* tag publishes a GitHub Release whose notes are that version's section of
-# CHANGELOG.md, with an attested tar.gz of the tagged commit and its SHA256SUMS.
+# CHANGELOG.md, with an attested tar.gz of the tagged commit, its SHA256SUMS,
+# and SHA256SUMS.minisig, a signature from the plugin's release key.
 # tag-release.yml creates the tag when a version bump merges to main.
 on:
   push:
@@ -219,3 +220,114 @@ jobs:
             --notes-file "$RUNNER_TEMP/notes/release-notes.md" \
             --verify-tag \
             "$RUNNER_TEMP"/dist/*
+
+  # Builds release-sign, actual-cli's signing tool, at a pinned commit on
+  # actual-cli's main, so its trusted keys include release-keys/plugin/. This
+  # job can't mint an OIDC token, so nothing in the build can sign. A pull
+  # request's dry run builds it too. To move the pin, pick a commit on
+  # actual-cli's main and change ACTUAL_CLI_SHA.
+  build-signer:
+    name: Build release-sign
+    needs: check
+    if: needs.check.outputs.is-stable == 'true'
+    runs-on: ubuntu-latest
+    env:
+      ACTUAL_CLI_SHA: ec8684f1d2f7534cdee8fc853ec81e9939e3414b
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: actual-software/actual-cli
+          ref: ${{ env.ACTUAL_CLI_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the pinned commit is on actual-cli's main
+        run: |
+          if ! [[ $ACTUAL_CLI_SHA =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::ACTUAL_CLI_SHA must be a full 40-character commit SHA."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$ACTUAL_CLI_SHA" origin/main; then
+            echo "::error::$ACTUAL_CLI_SHA is not on actual-cli's main. Pin a commit on main."
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7  # stable
+        with:
+          toolchain: "1.99.1"  # the version actual-cli's release.yml pins
+
+      # No cargo cache: the signer builds only from actual-cli's locked sources.
+      - name: Build release-sign
+        run: cargo build --locked -p release-sign
+
+      - name: Upload release-sign
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f  # v7.0.0
+        with:
+          name: release-sign
+          path: target/debug/release-sign
+          if-no-files-found: error
+
+  # Signs the release's SHA256SUMS with the plugin's primary key in Cloud KMS
+  # and adds SHA256SUMS.minisig to the release. Google trusts this job through
+  # Workload Identity Federation only for release.yml pushed as a v* tag of
+  # this repository and only in the release-signing environment, so
+  # github-release's OIDC token can't sign. The service account it becomes can
+  # sign with the plugin's release-signing-primary and nothing else (on-prem
+  # gcp-staging stage-1-core, actual-plugin-release-signing.tf). If it fails,
+  # the release stays published unsigned and the job opens an issue saying so.
+  sign-release:
+    name: Sign Release
+    needs: [check, github-release, build-signer]
+    # Runs when build-signer failed too, so a failed build is reported.
+    if: always() && needs.check.outputs.publish == 'true' && needs.check.outputs.is-stable == 'true' && needs.github-release.result == 'success'
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: write        # upload SHA256SUMS.minisig to the release
+      actions: read          # release-sign reads this run's release-assets artifact
+      issues: write          # report a failed signing
+      id-token: write        # exchanged for the signer service account through WIF
+    env:
+      RELEASE_SIGN_KMS_KEY: projects/august-tower-507115-i7/locations/us/keyRings/actual-plugin-release/cryptoKeys/release-signing-primary/cryptoKeyVersions/1
+    steps:
+      - name: Download release-sign
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: release-sign
+          path: ${{ runner.temp }}/bin
+
+      - name: Make release-sign executable
+        run: chmod +x "$RUNNER_TEMP/bin/release-sign"
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3
+        with:
+          workload_identity_provider: projects/841840365424/locations/global/workloadIdentityPools/github-actual-plugin-release/providers/actual-plugin-release
+          service_account: actual-plugin-release-signer@august-tower-507115-i7.iam.gserviceaccount.com
+
+      # release-sign checks this run's release-assets artifact, then the
+      # release page against it, before anything is signed.
+      - name: Check the release page and sign SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          "$RUNNER_TEMP/bin/release-sign" release "$GITHUB_REF_NAME" --product plugin \
+            --run "$GITHUB_RUN_ID" --no-upload --out-dir "$RUNNER_TEMP/signature"
+
+      - name: Upload the signature to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/signature/SHA256SUMS.minisig" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Report an unsigned release
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME is published but not signed" \
+            --body "The Sign Release job failed in $RUN_URL, so $GITHUB_REF_NAME has no SHA256SUMS.minisig. Re-run the failed jobs. Don't pin the marketplace to $GITHUB_REF_NAME until its release carries the signature."

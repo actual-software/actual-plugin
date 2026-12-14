@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Each GitHub Release now carries `actual-plugin-vX.Y.Z.tar.gz`, the plugin's files at that version, and a `SHA256SUMS`, both with a GitHub attestation that this repository's release workflow built them from the release's tag. Check a download with the command in Verify a release; it checks the file you download, not the plugin your agent installed. Thanks @hisourav4u (#147). See [Verify a release](https://docs.actual.ai/install-plugin#verify-a-release)
+- Each GitHub Release now also carries `SHA256SUMS.minisig`, a signature from the plugin's release key, so you can check that a download's `SHA256SUMS` is the one Actual published. Thanks @hisourav4u (#148). See [Verify a release](https://docs.actual.ai/install-plugin#verify-a-release)
 
 ### Changed
 - The plugin now updates only to published releases, so every copy of a version is the same and each update comes with its release notes. You don't need to do anything: the install commands are the same, and your current install keeps working and updates to the next release. See [Install the plugin](https://docs.actual.ai/install-plugin)
