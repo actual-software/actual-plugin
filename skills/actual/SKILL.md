@@ -13,7 +13,7 @@ description: >-
   Actual AI, installing or upgrading the CLI, configuring runners or
   models, troubleshooting the CLI and its hooks, or finding and normalizing
   ADRs in docs/adr/ written outside Actual (adr discover, adr normalize).
-  Runs actual adr-bot
+  Runs the deprecated actual adr-bot
   (CLAUDE.md, AGENTS.md and Cursor rules written from ADRs) and the
   advisor (org-scoped architecture Q&A) only when the user asks for them.
 
@@ -97,7 +97,7 @@ release.
 | `actual runners` | List available runners | (none) |
 | `actual models` | List known models by runner | (none) |
 | `actual cache clear` | Clear local analysis and tailoring caches | (none) |
-| `actual adr-bot` | On request only: analyze repo, fetch ADRs, tailor, write `CLAUDE.md`, `AGENTS.md` or Cursor rules | `--dry-run [--full]`, `--force`, `--no-tailor`, `--project PATH`, `--model`, `--runner`, `--verbose`, `--reset-rejections`, `--max-budget-usd`, `--no-tui`, `--output-format`, `--show-errors` |
+| `actual adr-bot` | Deprecated; on request only: analyze repo, fetch ADRs, tailor, write `CLAUDE.md`, `AGENTS.md` or Cursor rules | `--dry-run [--full]`, `--force`, `--no-tailor`, `--project PATH`, `--model`, `--runner`, `--verbose`, `--reset-rejections`, `--max-budget-usd`, `--no-tui`, `--output-format`, `--show-errors` |
 | `actual advisor "<query>"` | On request only: ask the Advisor an architecture question (needs `login`) | Released v0.2.0: `--org <uuid>`, `--repo <uuid>`, `--api-url <url>`; newer builds may add named/automatic scope |
 
 ## Sign-in
@@ -928,7 +928,7 @@ Never normalize a `synced` or `synced-edited` decision, since Actual AI's sync o
 
 ## adr-bot and the Advisor (on request)
 
-Run `actual adr-bot` only when the user asks for it, or for ADR guidance written into `CLAUDE.md`, `AGENTS.md` or Cursor rules, and `actual advisor` only when the user asks for the Advisor. Neither is part of governance. Their full reference is at docs.actual.ai: https://docs.actual.ai/guides/context-files-with-adr-bot and https://docs.actual.ai/guides/ask-the-advisor, with each command's flags at https://docs.actual.ai/cli/adr-bot and https://docs.actual.ai/cli/advisor. The adr-bot workflow follows in Non-Interactive Environments, Sync Quick Reference and Operational Workflow: Running Sync, with its files in Output Formats.
+Run `actual adr-bot` only when the user asks for it, or for ADR guidance written into `CLAUDE.md`, `AGENTS.md` or Cursor rules, and `actual advisor` only when the user asks for the Advisor. `actual adr-bot` is deprecated and will be removed in a later release. When the user asks for it, say so first and offer `actual adr create` for a new decision, or, for the ADRs adr-bot already wrote, converting them with `actual adr normalize --all --legacy` (showing the `--dry-run` result first), which asks which ones the checks should enforce. Run adr-bot only if the user still wants it. Neither is part of governance. Their full reference is at docs.actual.ai: https://docs.actual.ai/guides/context-files-with-adr-bot and https://docs.actual.ai/guides/ask-the-advisor, with each command's flags at https://docs.actual.ai/cli/adr-bot and https://docs.actual.ai/cli/advisor. The adr-bot workflow follows in Non-Interactive Environments, Sync Quick Reference and Operational Workflow: Running Sync, with its files in Output Formats.
 
 **Endpoint config** — `advisor` reads `--api-url <url>`, then `ACTUAL_API_URL`, then defaults to `https://api-service.api.prod.actual.ai`.
 
@@ -1011,6 +1011,10 @@ actual adr-bot --force --no-tui --max-budget-usd 5.00
 ## Operational Workflow: Running Sync
 
 Follow this pattern whenever running sync. Do NOT skip pre-flight.
+
+### Before anything: say it's deprecated (LOW freedom)
+
+`actual adr-bot` is deprecated. Before the first adr-bot command in a conversation, tell the user so and offer the alternatives in [adr-bot and the Advisor](#adr-bot-and-the-advisor-on-request). Continue only if they still want adr-bot.
 
 ### 0. Verify CLI installed (LOW freedom -- exact check)
 
