@@ -568,7 +568,7 @@ place that distinction is applied.
 | `ACTUAL_RULES_BRIEF_WRITES=off` | Disable briefing on writes alone: `rules-brief.sh` on `PreToolUse` (Edit, Write, Codex's apply_patch) and the mod's Edit and Write briefs. Reads are still briefed. Same as the `briefWrites` row; `=on` forces it on over the row |
 | `ACTUAL_RULES_DIR` | Govern against a different rules directory (e.g. a subproject in a monorepo). The governance checks and briefing forward the resolved path to the CLI as `--rules-dir`; `session-end.sh` uses it only to check applicability. `plan-check`/`impl-check` must honor that flag rather than rediscovering rules from cwd. The ADR refresh step runs only for a directory named `.actual/rules`, with the folder holding it as its root, and a relative path counts from the hook's working directory |
 | `ACTUAL_PLAN_CHECK_MAX_ROUNDS` | Override `plan-check --claude-hook`'s round limit (default 3). Independent of the variable below — the two commands' revision loops are budgeted separately, even though they share session state |
-| `ACTUAL_TURN_START_LOG` | Path of a file `turn-start.sh` appends the CLI's output, stderr and exit status to, for diagnosing a turn-start record that is never written. Unset by default. It changes only what is written to that file: what the hook adds to the prompt (the ADR refresh's news, the note that the CLI is missing, a CLI that can't govern, and in Codex the CLI's reply) is the same either way, and the CLI's output and stderr never reach the session |
+| `ACTUAL_TURN_START_LOG` | Path of a file `turn-start.sh` appends the CLI's output, stderr and exit status to, for diagnosing a turn-start record that is never written. Unset by default. Setting it only adds that file: what the hook returns, such as the ADR refresh's news, word that the CLI is missing or can't govern, or in Codex the CLI's reply, is the same either way, and the hook writes nothing to stderr |
 | `ACTUAL_IMPL_CHECK_MAX_ROUNDS` | Override `impl-check --claude-hook`'s round limit (default 3) |
 | `ACTUAL_GATE_RANK=off` | Make `plan-gate.sh` and `impl-gate.sh` pass `--no-rank`, so the CLI selects the rules to judge with its first pass alone. By default a CLI that ranks in a hook scores the candidate rules with the configured runner before its judge, whenever its first pass finds more than it judges, within 35 seconds; this saves that call's time and model quota at the cost of selecting less precisely |
 | `ACTUAL_PROMPT_RANK=off` | Skip the task rank (CLI 0.19.0 or later). By default the CLI scores the rules a session's first substantive prompt matches with the configured runner, in a background process the prompt doesn't wait for, and `rules brief` then names the rules the task is about first when a file is governed by more decisions than a brief carries. The gates' own scores from `plan-check` and `impl-check` are kept for the brief too, whatever this says, because those ranks run anyway. Nothing reads this variable but the CLI, so no hook passes a flag for it. Saves one model call per session at the cost of ordering briefs by the file's path alone |
@@ -585,16 +585,18 @@ place that distinction is applied.
 | `ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS` | Characters of rule context briefing may inject in one session before it stops and says so (default 48000). Measured basis: 40 governed files against a 425-rule repository injected 18,751 characters with dedup active, so the default is ~2.5x an ordinary session. `0` disables briefing where the mod loads; `rules-brief.sh` enforces no cap under Claude Code, and under Codex passes it to the CLI as `--max-session-chars`, which enforces it |
 | `ACTUAL_RULES_BRIEF_LIMIT`, `_RULES_PER_DECISION`, `_MAX_CHARS`, `_MIN_SCORE` | Forwarded by the mod to `actual rules brief` as `--limit`, `--rules-per-decision`, `--max-chars`, `--min-score`, and only when set (`rules-brief.sh` forwards them only under Codex, and only when each is a plain number), so the CLI keeps owning its own defaults. `_MIN_SCORE` especially: unset it defers to the repository's `rules_min_score`, and a score measures how narrowly a rule's `verify` glob is written rather than how relevant the rule is, so no cross-repository default is correct |
 
-Thirteen of these also appear as labelled `userConfig` rows under `/plugin`
-(`.claude-plugin/plugin.json`): the switches `ACTUAL_HOOKS` (as `allHooks`),
-`ACTUAL_PLAN_CHECK` (`planCheck`), `ACTUAL_IMPL_CHECK` (`implCheck`),
-`ACTUAL_RULES_BRIEF_READS` (`briefReads`) and `ACTUAL_RULES_BRIEF_WRITES`
-(`briefWrites`); the briefing limits `ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS`
-(`maxSessionChars`), `_MAX_CHARS` (`maxChars`), `_LIMIT` (`limit`),
+`/plugin` shows thirteen labelled `userConfig` rows
+(`.claude-plugin/plugin.json`), one for each of these variables: the switches
+`ACTUAL_HOOKS` (as `allHooks`), `ACTUAL_PLAN_CHECK` (`planCheck`),
+`ACTUAL_IMPL_CHECK` (`implCheck`), `ACTUAL_RULES_BRIEF_READS` (`briefReads`)
+and `ACTUAL_RULES_BRIEF_WRITES` (`briefWrites`); the briefing limits
+`ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS` (`maxSessionChars`), `_MAX_CHARS`
+(`maxChars`), `_LIMIT` (`limit`),
 `_RULES_PER_DECISION` (`rulesPerDecision`) and `_MIN_SCORE` (`minScore`);
 `ACTUAL_OVERRIDE_DIALOG` (`overrideDialog`), `ACTUAL_UNATTENDED` (`unattended`)
-and `debug`. The other variables have none. The mod reads all of the rows. The
-hooks read the five switch rows and `unattended`, from the
+and `ACTUAL_HOOK_DEBUG` (`debug`). The other variables have none. The mod
+reads every row but `planCheck` and `implCheck`, whose checks only the hooks
+run. The hooks read the five switch rows and `unattended`, from the
 `CLAUDE_PLUGIN_OPTION_<KEY>` variables Claude Code exports to every hook once a
 row has a value (`ALLHOOKS`, `PLANCHECK`, `IMPLCHECK`, `BRIEFREADS`,
 `BRIEFWRITES`, `UNATTENDED`). An environment variable wins over its
