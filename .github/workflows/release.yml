@@ -225,7 +225,8 @@ jobs:
   # actual-cli's main, so its trusted keys include release-keys/plugin/. This
   # job can't mint an OIDC token, so nothing in the build can sign. A pull
   # request's dry run builds it too. To move the pin, pick a commit on
-  # actual-cli's main and change ACTUAL_CLI_SHA.
+  # actual-cli's main, change ACTUAL_CLI_SHA, and set toolchain below to the
+  # Rust version actual-cli's release.yml pins at that commit.
   build-signer:
     name: Build release-sign
     needs: check
@@ -323,11 +324,11 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Report an unsigned release
-        if: failure()
+        if: failure() || cancelled()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh issue create --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME is published but not signed" \
-            --body "The Sign Release job failed in $RUN_URL, so $GITHUB_REF_NAME has no SHA256SUMS.minisig. Re-run the failed jobs. Don't pin the marketplace to $GITHUB_REF_NAME until its release carries the signature."
+            --body "The Sign Release job failed in $RUN_URL, so $GITHUB_REF_NAME has no SHA256SUMS.minisig. Re-run the failed jobs. If that fails again, a member of the signing group can sign it by hand while the run's artifacts last (release-sign release $GITHUB_REF_NAME --product plugin --run $GITHUB_RUN_ID, from actual-cli); otherwise fix the cause in a pull request and release the next version. Don't pin the marketplace to $GITHUB_REF_NAME until its release carries the signature."

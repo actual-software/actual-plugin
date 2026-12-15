@@ -133,7 +133,7 @@ The [Codex guide](https://docs.actual.ai/guides/codex) covers each difference, t
 - [Settings](https://docs.actual.ai/plugin/settings) and [troubleshooting](https://docs.actual.ai/resources/troubleshooting)
 - [Write and draft decisions](https://docs.actual.ai/guides/write-and-draft-decisions) with `adr-draft` and `adr-bootstrap`. Signed out, each ADR is an accepted file in `docs/adr/` that the checks enforce at once, and signed in, a decision in Actual AI, accepted or a draft as you choose.
 - [Context files with adr-bot](https://docs.actual.ai/guides/context-files-with-adr-bot) and [Ask the Advisor](https://docs.actual.ai/guides/ask-the-advisor), which the `actual` skill runs when you ask for them
-- [Verify a release](https://docs.actual.ai/install-plugin#verify-a-release): check an `actual-plugin-vX.Y.Z.tar.gz` from a [release](https://github.com/actual-software/actual-plugin/releases) with `gh attestation verify`. Releases before the archive was added don't carry one
+- [Verify a release](https://docs.actual.ai/install-plugin#verify-a-release): check an `actual-plugin-vX.Y.Z.tar.gz` from a [release](https://github.com/actual-software/actual-plugin/releases) with `gh attestation verify`, and its `SHA256SUMS` against the plugin's release key with `minisign`. Releases before the archive was added don't carry either
 
 ## Contributing
 
