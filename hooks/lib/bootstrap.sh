@@ -1004,10 +1004,11 @@ docs_adr_decision_files() {
 # --- When the hooks must block ---
 #
 # In a repository with committed rules, governance either runs or stops the
-# agent: a CLI that is missing, cannot run, or is older than this plugin needs
-# would otherwise leave the user believing their work is checked when it is
-# not. Each hook blocks in its own event's way (emit_version_block), and the
-# message says what to install or run. The CLI makes the same call from its
+# agent's work: a CLI that is missing, cannot run, or is older than this plugin
+# needs would otherwise leave the user believing their work is checked when it
+# is not. Each hook blocks in its own event's way (emit_version_block), and the
+# message says what to install or run. The prompt itself still goes through,
+# so the user can ask the agent to run that. The CLI makes the same call from its
 # side: it refuses a plugin, or itself, that is too old with exit
 # VERSION_BLOCK_EXIT and a one-line message on stderr (version_refusal).
 
@@ -1268,22 +1269,39 @@ version_block_for_agent() {
   printf 'Actual governance is not running in this repository. Tell the user: %s Do not run an install or upgrade command unless the user asks you to.' "$1"
 }
 
+# What the agent reads with a prompt while the CLI cannot govern. The prompt
+# goes through, so the user can ask the agent to fix the CLI from the same
+# session; the edit, plan and Stop gates keep refusing until it is fixed, so no
+# work looks checked when it was not. Each prompt re-reads the version
+# (cli_block_message refresh), so the first prompt after a fix is governed
+# again without a restart.
+version_block_for_prompt() {
+  printf 'Actual governance is not running in this repository, so until the actual CLI works again, edits, plans and the end of each turn are refused. Tell the user in your reply: %s Do not run an install or upgrade command unless the user asks you to. If they ask, run it, then check with actual --version: once that answers, their next prompt is checked as usual, with no restart.' "$1"
+}
+
+# What the user reads as a session starts while the CLI cannot govern: their
+# prompts still reach the agent (turn-start.sh), so the agent can fix it.
+ASK_AGENT_ADVICE='Your prompts still reach the agent, so you can also ask it to fix this for you.'
+
 # Print the block for event $1 (UserPromptSubmit, PreToolUse, Stop or
 # SessionStart) with message $2, in the shape both Claude Code and Codex read.
 # $3 is the hook envelope, which a Stop needs.
-#   UserPromptSubmit  the prompt is not processed, and the user sees why.
+#   UserPromptSubmit  the prompt goes through, and the agent is told
+#                     governance is off and how to fix it, so the user can ask
+#                     it to (version_block_for_prompt). Blocking the prompt
+#                     would leave no way to fix it from inside the session.
 #   PreToolUse        the tool call is denied.
 #   Stop              the turn continues once so the agent tells the user;
 #                     when this Stop already follows one a hook forced
 #                     (stop_hook_active), only the user is told, so it cannot
 #                     loop.
-#   SessionStart      the user sees it before typing anything; the first
-#                     prompt is then blocked with the same message.
+#   SessionStart      the user sees it before typing anything; preflight.sh
+#                     adds that the agent can fix it (ASK_AGENT_ADVICE).
 emit_version_block() {
   local msg s
   msg=$(json_escape "$2")
   case "$1" in
-    UserPromptSubmit) printf '{"decision":"block","reason":"%s"}\n' "$msg" ;;
+    UserPromptSubmit) emit_prompt_context_raw "$(json_escape "$(version_block_for_prompt "$2")")" ;;
     PreToolUse)
       printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' \
         "$(json_escape "$(version_block_for_agent "$2")")"

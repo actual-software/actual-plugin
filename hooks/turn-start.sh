@@ -19,9 +19,14 @@
 #
 # The one exception, on both hosts: in a repository with rules, a CLI that is
 # missing, cannot run, or is too old for this plugin (cli_block_message), or
-# one that refuses this plugin's version (exit VERSION_BLOCK_EXIT), blocks the
-# prompt with a message that says what to install or run. Governance that
-# cannot run must not look like governance that passed.
+# one that refuses this plugin's version (exit VERSION_BLOCK_EXIT), adds a
+# message to the prompt that tells the agent governance is not running and
+# what to install or run (emit_version_block). The prompt still goes through,
+# so the user can ask the agent to fix the CLI from the same session; blocking
+# it would leave no way out but another terminal. Governance that cannot run
+# must still not look like governance that passed: the edit, plan and Stop
+# gates keep refusing until the CLI works, and the next prompt after that is
+# governed as usual.
 #
 # Codex (ACTUAL_HOOK_HOST=codex) sends the same event, and there the CLI may
 # answer. Codex has no mod to ask the user when a check blocks, so the gates
