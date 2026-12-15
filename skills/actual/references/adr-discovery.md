@@ -67,7 +67,7 @@ Don't pass `--yes` unless the user asks for an unattended run. It writes every u
 
 ## Status and governance
 
-An `accepted` decision governs at once; a `draft` waits. The status comes from the ADR itself (Accepted→accepted, Proposed→draft, Superseded, Deprecated and Rejected→inactive). When the ADR doesn't say, the user is asked. A decision whose policies the CLI's own model extracted carries a follow-up note: point the user at it so they review the wording. Policies you wrote into `--extracted` carry none, so flag those yourself.
+An `accepted` decision governs at once; a `draft` waits. The status comes from the ADR itself (Accepted→accepted, Proposed→draft, Superseded, Deprecated and Rejected→inactive). When the ADR doesn't say, the user is asked. Later, a person can take a decision back by editing its header: `proposed`, `pending`, `review`, `open` or `wip` reads as a draft, and `retired`, `obsolete`, `declined`, `abandoned` or `superceded` as set aside, so the next `actual adr refresh` removes its rule file and no check reads it (CLI newer than 0.22.0; an older CLI keeps enforcing it). A decision whose policies the CLI's own model extracted carries a follow-up note: point the user at it so they review the wording. Policies you wrote into `--extracted` carry none, so flag those yourself.
 
 ## Actual AI users
 
