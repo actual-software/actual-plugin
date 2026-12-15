@@ -58,7 +58,7 @@ jobs:
             echo "Dry run: the version is checked, the notes written and the archive built; nothing is attested or published"
           fi
 
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         if: steps.check.outputs.is-stable == 'true'
         with:
           fetch-depth: 0
@@ -235,7 +235,7 @@ jobs:
     env:
       ACTUAL_CLI_SHA: ec8684f1d2f7534cdee8fc853ec81e9939e3414b
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: actual-software/actual-cli
           ref: ${{ env.ACTUAL_CLI_SHA }}
