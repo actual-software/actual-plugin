@@ -20,8 +20,10 @@
 #
 # With rules, two things, neither of which waits on the network:
 #   - A CLI that is missing, cannot run, or is older than this plugin needs
-#     (cli_block_message) is shown to the user, who cannot work here until it
-#     is fixed: turn-start.sh blocks the first prompt with the same message.
+#     (cli_block_message) is shown to the user, with the news that they can
+#     ask the agent to fix it (ASK_AGENT_ADVICE): turn-start.sh lets each
+#     prompt through with the same message for the agent, and the gates
+#     refuse edits, plans and the end of each turn until it is fixed.
 #   - Otherwise, the agent is told governance is active.
 #
 # Registered for startup, resume, clear, compact, and fork so the message is
@@ -88,7 +90,7 @@ fi
 # next hook that can hand it to the agent.
 if block=$(cli_block_message "$dir" refresh); then
   adr_refresh_keep_news
-  emit_version_block SessionStart "$block"
+  emit_version_block SessionStart "${block} ${ASK_AGENT_ADVICE}"
   exit 0
 fi
 

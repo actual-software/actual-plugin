@@ -191,7 +191,8 @@ echo "=== version gate: fail closed in a repository with rules ==="
 # Every hook a session reaches, on both hosts, against every reason the CLI
 # cannot govern: missing, unable to run, older than the plugin needs, and a
 # version refusal from the CLI itself (exit 78, actual-cli 0.19.0). Each event
-# blocks in its own shape; reads and the Codex Stop helpers stay silent.
+# blocks in its own shape, but the prompt, which goes through with the message
+# for the agent (#188); reads and the Codex Stop helpers stay silent.
 
 GATE_MISSING='Actual can'\''t find the actual CLI on this session'\''s PATH. Install it with "brew install actual-software/actual/actual" or "npm install -g @actualai/actual", or add the folder that holds it to the PATH your agent starts with. To work here without Actual for now, start your agent with ACTUAL_HOOKS=off.'
 GATE_BROKEN='The actual CLI is installed but does not run. Reinstall it the way you installed it, with "brew reinstall actual-software/actual/actual" or "npm install -g @actualai/actual", then try again. To work here without Actual for now, start your agent with ACTUAL_HOOKS=off.'
@@ -214,7 +215,9 @@ gate_run() {
 }
 
 # What a reply is, as one word plus its message: block <reason>,
-# deny <reason>, notice <systemMessage>, context, none, or other <raw>.
+# deny <reason>, notice <systemMessage>, prompt <message> (a prompt let through
+# with the version block for the agent, version_block_for_prompt), context,
+# none, or other <raw>.
 # A block's systemMessage, when it has one, must equal the message it ends with.
 gate_shape() {
   [ -s "${WORK}/out" ] || { printf 'none'; return; }
@@ -228,11 +231,22 @@ gate_shape() {
            and (.hookSpecificOutput | keys) == ["hookEventName","permissionDecision","permissionDecisionReason"]
            then "deny \(.hookSpecificOutput.permissionDecisionReason)"
       elif keys == ["systemMessage"] then "notice \(.systemMessage)"
+      elif keys == ["hookSpecificOutput"] and .hookSpecificOutput.hookEventName == "UserPromptSubmit"
+           and (.hookSpecificOutput | keys) == ["additionalContext","hookEventName"]
+           and (.hookSpecificOutput.additionalContext | startswith($p) and endswith($q))
+           then "prompt \(.hookSpecificOutput.additionalContext | ltrimstr($p) | rtrimstr($q))"
       elif (.hookSpecificOutput.additionalContext // "") != "" then "context"
       else "other \(tostring)" end
     end' --arg m "$(jq -rs '.[0].systemMessage // ""' < "${WORK}/out" 2>/dev/null)" \
+    --arg p "$GATE_PROMPT_HEAD" --arg q "$GATE_PROMPT_TAIL" \
     < "${WORK}/out" 2>/dev/null || printf 'other %s' "$(cat "${WORK}/out")"
 }
+
+# What the agent reads around the message when a prompt goes through while the
+# CLI cannot govern (#188), and what the user reads after it as a session starts.
+GATE_PROMPT_HEAD='Actual governance is not running in this repository, so until the actual CLI works again, edits, plans and the end of each turn are refused. Tell the user in your reply: '
+GATE_PROMPT_TAIL=' Do not run an install or upgrade command unless the user asks you to. If they ask, run it, then check with actual --version: once that answers, their next prompt is checked as usual, with no restart.'
+GATE_ASK_AGENT='Your prompts still reach the agent, so you can also ask it to fix this for you.'
 
 # HOST EVENT SCRIPT FIXTURE: every hook in the matrix.
 GATE_HOOKS='claude UserPromptSubmit turn-start.sh userpromptsubmit-turn.json
@@ -254,10 +268,11 @@ codex Read rules-brief.sh codex-posttooluse-bash-cat.json'
 # The shape each event must take for a block with message $1.
 gate_expect() {
   case "$2" in
-    UserPromptSubmit) printf 'block %s' "$1" ;;
+    UserPromptSubmit) printf 'prompt %s' "$1" ;;
     PreToolUse) printf 'deny Actual governance is not running in this repository. Tell the user: %s Do not run an install or upgrade command unless the user asks you to.' "$1" ;;
     Stop) printf 'block Actual governance is not running in this repository. Tell the user: %s Do not run an install or upgrade command unless the user asks you to.' "$1" ;;
-    StopActive|SessionStart) printf 'notice %s' "$1" ;;
+    StopActive) printf 'notice %s' "$1" ;;
+    SessionStart) printf 'notice %s %s' "$1" "$GATE_ASK_AGENT" ;;
     *) printf 'none' ;;
   esac
 }
@@ -521,18 +536,18 @@ fi
 if command -v perl >/dev/null 2>&1; then
   UPD_CFG="${WORK}/updating-cfg"; mkdir -p "$UPD_CFG"; : > "${UPD_CFG}/self-update.lock"
   NO_CLI=1 gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" ACTUAL_CONFIG_DIR="$UPD_CFG" >/dev/null
-  [ "$(gate_shape)" = "block ${GATE_MISSING}" ] && pass "a self-update lock nobody holds: the missing-CLI block" \
+  [ "$(gate_shape)" = "prompt ${GATE_MISSING}" ] && pass "a self-update lock nobody holds: the missing-CLI block" \
     || fail "an unheld self-update lock changed the missing-CLI block" "$(gate_shape)"
   perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die; open(my $r, ">", $ARGV[1]); close $r; sleep 6' "${UPD_CFG}/self-update.lock" "${UPD_CFG}/held" &
   holder=$!
   for _ in $(seq 1 50); do [ -e "${UPD_CFG}/held" ] && break; sleep 0.1; done
   NO_CLI=1 gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" ACTUAL_CONFIG_DIR="$UPD_CFG" >/dev/null
-  [ "$(gate_shape)" = "block The actual CLI is updating right now. Try again in a minute." ] \
+  [ "$(gate_shape)" = "prompt The actual CLI is updating right now. Try again in a minute." ] \
     && pass "no CLI while its self-update lock is held: the prompt is told the CLI is updating" \
     || fail "no CLI during an update still says to install it" "$(gate_shape)"
   # ACTUAL_CONFIG names the config file; the CLI keeps its lock beside it.
   NO_CLI=1 gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" ACTUAL_CONFIG="${UPD_CFG}/config.yaml" >/dev/null
-  [ "$(gate_shape)" = "block The actual CLI is updating right now. Try again in a minute." ] \
+  [ "$(gate_shape)" = "prompt The actual CLI is updating right now. Try again in a minute." ] \
     && pass "with ACTUAL_CONFIG, the lock beside that file counts" \
     || fail "ACTUAL_CONFIG's lock was not found" "$(gate_shape)"
   # The binary back within the second the hook waits: the normal reply.
@@ -662,8 +677,8 @@ for i in 1 2 3; do
   gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" ACTUAL_CONFIG_DIR="$STALE_CFG" ACTUAL_TEST_VERSION=0.19.1 ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
 done
 updates=$(grep -c '^update ' "${WORK}/gate-calls")
-[ "${ss%% *}" = notice ] && [ "$(gate_shape | cut -d' ' -f1)" = block ] && [ "$updates" = 1 ] \
-  && pass "a CLI that can't upgrade itself is tried once at the session start, and each prompt blocks without trying again" \
+[ "${ss%% *}" = notice ] && [ "$(gate_shape | cut -d' ' -f1)" = prompt ] && [ "$updates" = 1 ] \
+  && pass "a CLI that can't upgrade itself is tried once at the session start, and each prompt carries the block without trying again" \
   || fail "the retry for a CLI that can't upgrade" "start=${ss} prompt=$(gate_shape) updates=${updates}"
 echo
 
@@ -703,11 +718,67 @@ edit=$(gate_shape)
 version_calls=$(grep -c '^--version$' "${WORK}/gate-calls")
 ( cd "$REPO_WITH_RULES" && env "${run_env[@]}" ACTUAL_TEST_VERSION=0.20.0 bash "${HOOKS_DIR}/turn-start.sh" < "${RESOLVED}/userpromptsubmit-turn.json" > "${WORK}/out" )
 upgraded=$(gate_shape)
-if [ "${first%% *}" = block ] && [ "${edit%% *}" = deny ] && [ "$version_calls" = 1 ] && [ "$upgraded" = none ]; then
+if [ "${first%% *}" = prompt ] && [ "${edit%% *}" = deny ] && [ "$version_calls" = 1 ] && [ "$upgraded" = none ]; then
   pass "the version is read once per prompt and cached for the edit; an upgrade unblocks the next prompt"
 else
   fail "version cache" "first=[$first] edit=[$edit] --version calls=$version_calls next=[$upgraded]"
 fi
+echo
+echo "=== version gate: the prompt goes through, so the CLI can be fixed from the session (#188) ==="
+# A missing CLI used to block every prompt in a repository with rules, even
+# "reinstall the actual CLI", so the only way out was another terminal.
+for host in claude codex; do
+  fixture=userpromptsubmit-turn.json
+  [ "$host" = codex ] && fixture=codex-userpromptsubmit-turn.json
+  st=$(NO_CLI=1 gate_run "$host" turn-start.sh "$fixture" "$REPO_WITH_RULES")
+  ctx=$(jq -r '.hookSpecificOutput.additionalContext // empty' < "${WORK}/out" 2>/dev/null)
+  if [ "$st" = 0 ] && [ "$(jq -r 'has("decision") or has("continue")' < "${WORK}/out" 2>/dev/null)" = false ] \
+     && printf '%s' "$ctx" | grep -qF 'brew install actual-software/actual/actual' \
+     && printf '%s' "$ctx" | grep -qF 'npm install -g @actualai/actual' \
+     && printf '%s' "$ctx" | grep -qF 'Do not run an install or upgrade command unless the user asks you to.'; then
+    pass "${host}: no CLI in a repository with rules: the prompt reaches the agent with the install commands, and no block"
+  else
+    fail "${host}: no CLI blocked the prompt or left out the install commands" "status=$st out=$(cat "${WORK}/out")"
+  fi
+done
+
+# One session with no CLI: the prompt goes through, and the edit, the plan and
+# the end of the turn are still refused, so nothing looks checked. Then the
+# agent installs the CLI, and the next prompt is governed as usual: the turn is
+# recorded with impl-check, and nothing is added to the prompt.
+NO_CLI=1 gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" >/dev/null; p1=$(gate_shape)
+NO_CLI=1 gate_run claude rules-brief.sh pretooluse-edit-governed.json "$REPO_WITH_RULES" >/dev/null; e1=$(gate_shape)
+NO_CLI=1 gate_run claude plan-gate.sh pretooluse-plan-file.json "$REPO_WITH_RULES" >/dev/null; pl1=$(gate_shape)
+NO_CLI=1 gate_run claude impl-gate.sh stop-turn.json "$REPO_WITH_RULES" >/dev/null; s1=$(gate_shape)
+rm -f "${WORK}/fix-calls"
+gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow ACTUAL_TEST_CALLS="${WORK}/fix-calls" >/dev/null; p2=$(gate_shape)
+if [ "${p1%% *}" = prompt ] && [ "${e1%% *}" = deny ] && [ "${pl1%% *}" = deny ] && [ "${s1%% *}" = block ] \
+   && [ "$p2" = none ] && grep -q '^impl-check --claude-hook' "${WORK}/fix-calls"; then
+  pass "no CLI: the prompt goes through while edits, plans and Stop refuse; once it is installed the next prompt is governed, no restart"
+else
+  fail "the session with no CLI, then fixed" "prompt=[$p1] edit=[$e1] plan=[$pl1] stop=[$s1] after=[$p2] calls=$(cat "${WORK}/fix-calls" 2>/dev/null)"
+fi
+
+# The refresh's news still waits on disk for a prompt that can carry it whole:
+# the version message is all the agent reads beside the prompt.
+NO_CLI=1 gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" >/dev/null
+[ "$(jq -r '.hookSpecificOutput.additionalContext' < "${WORK}/out" | grep -c '^')" = 1 ] \
+  && pass "no CLI: the prompt carries the version message alone" \
+  || fail "no CLI: the prompt carries more than the version message" "$(cat "${WORK}/out")"
+
+# The session start tells the user they can ask the agent, on both hosts, and
+# names ACTUAL_HOOKS=off as before.
+for host in claude codex; do
+  fixture=sessionstart-startup.json
+  [ "$host" = codex ] && fixture=codex-sessionstart-startup.json
+  NO_CLI=1 gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" >/dev/null
+  msg=$(jq -r '.systemMessage // empty' < "${WORK}/out" 2>/dev/null)
+  case "$msg" in
+    *"ACTUAL_HOOKS=off. ${GATE_ASK_AGENT}") pass "${host} SessionStart with no CLI: says the agent can fix it, after the off switch" ;;
+    *) fail "${host} SessionStart with no CLI: no word that the agent can fix it" "msg=[$msg]" ;;
+  esac
+done
+
 echo
 echo "=== plan-gate: verdict passthrough ==="
 for shape in injected inline file; do
