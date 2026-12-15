@@ -4660,12 +4660,35 @@ st=$(mcp_run "${WORK}/empty-bin" ACTUAL_MCP=on)
 [ "$st" = 1 ] && grep -q 'needs the actual CLI' "${WORK}/err" \
   && pass "no CLI: mcp-server.sh fails with where to get one" \
   || fail "no CLI wasn't reported" "status=$st err=$(cat "${WORK}/err")"
+# Off, it still speaks MCP, with no tools, so /mcp shows no failure.
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":"two","method":"tools/list"}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rules_list","arguments":{}}}' \
+  '{"jsonrpc":"2.0","id":4,"method":"ping"}' > "${WORK}/mcp-in"
+env "${HOOK_ENV_UNSET[@]}" PATH="${MCP_BIN}:/usr/bin:/bin" ACTUAL_HOOK_CACHE_DIR="${WORK}/cache-mcp" \
+  bash "$MCP" < "${WORK}/mcp-in" > "${WORK}/out" 2> "${WORK}/err"
+st=$?
+if [ "$st" = 0 ] && [ "$(wc -l < "${WORK}/out" | tr -d ' ')" = 4 ] \
+  && jq -e 'select(.id == 1) | .result.protocolVersion == "2025-06-18" and .result.capabilities.tools == {} and (.result.instructions | test("mcpServer row"))' "${WORK}/out" >/dev/null \
+  && jq -e 'select(.id == "two") | .result.tools == []' "${WORK}/out" >/dev/null \
+  && jq -e 'select(.id == 3) | .error.code == -32601' "${WORK}/out" >/dev/null \
+  && jq -e 'select(.id == 4) | .result == {}' "${WORK}/out" >/dev/null \
+  && ! grep -q 'served:' "${WORK}/out"; then
+  pass "off, mcp-server.sh answers MCP with no tools and says how to turn it on"
+else
+  fail "off, mcp-server.sh didn't answer MCP with no tools" "status=$st out=$(cat "${WORK}/out") err=$(cat "${WORK}/err")"
+fi
 # .mcp.json registers it, if the plugin has one.
 if [ -f "${HOOKS_DIR}/../.mcp.json" ]; then
-  if jq -e '.mcpServers.actual.command == "${CLAUDE_PLUGIN_ROOT}/hooks/mcp-server.sh"' "${HOOKS_DIR}/../.mcp.json" >/dev/null; then
-    pass ".mcp.json registers mcp-server.sh as the actual server"
+  # Claude Code gives MCP servers no CLAUDE_PLUGIN_OPTION_* variables, so the
+  # mcpServer row reaches mcp-server.sh only through this env entry.
+  if jq -e '.mcpServers.actual.command == "${CLAUDE_PLUGIN_ROOT}/hooks/mcp-server.sh"
+      and .mcpServers.actual.env.CLAUDE_PLUGIN_OPTION_MCPSERVER == "${user_config.mcpServer}"' "${HOOKS_DIR}/../.mcp.json" >/dev/null; then
+    pass ".mcp.json registers mcp-server.sh and passes it the mcpServer row"
   else
-    fail ".mcp.json doesn't register mcp-server.sh" "$(cat "${HOOKS_DIR}/../.mcp.json")"
+    fail ".mcp.json doesn't register mcp-server.sh with the mcpServer row" "$(cat "${HOOKS_DIR}/../.mcp.json")"
   fi
 else
   fail ".mcp.json is missing" "the plugin registers actual mcp there"
