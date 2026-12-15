@@ -3590,7 +3590,7 @@ for off in ACTUAL_ADR_REFRESH=off ACTUAL_PLAN_GATE=off ACTUAL_CLI_SUBPROCESS=1 A
 done
 rm -f "$RCALLS"
 run_hook "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/posttooluse-read-governed.json" "$REPO_WITH_RULES" \
-  ACTUAL_RULES_DIR="${RREPO}/.actual/rules/" ACTUAL_TEST_CALLS="$RCALLS" >/dev/null
+  ACTUAL_RULES_DIR="${RREPO}/.actual/rules/." ACTUAL_TEST_CALLS="$RCALLS" >/dev/null
 if [ "$(head -n 1 "$RCALLS")" = "$(refresh_call "$RREPO" 500)" ]; then
   pass "ACTUAL_RULES_DIR naming a .actual/rules/ elsewhere: the refresh's root is the folder holding it"
 else
@@ -3607,6 +3607,24 @@ for rel in .actual/rules ./.actual/rules/; do
       "calls=$(tr '\n' ';' < "$RCALLS" 2>/dev/null)"
   fi
 done
+# Every spelling of a .actual/rules folder names the same root (#204), and a
+# name that only looks like one names none. `..` is left as written.
+got=$( cd "$RREPO" && . "${HOOKS_DIR}/lib/bootstrap.sh"
+  for d in "${RREPO}/.actual/rules" "${RREPO}/.actual/rules/" "${RREPO}/.actual/rules/." \
+      "${RREPO}/.actual/rules//" "${RREPO}/.actual/rules/./" "${RREPO}/.actual/./rules" \
+      "${RREPO}//.actual/rules" "${RREPO}/.actual/rules/.//./" .actual/rules/. ./.actual/rules// \
+      /.actual/rules/. /./.actual/rules \
+      "${RREPO}/.actual/rules/.." "${RREPO}/.actual/rules." "${RREPO}/.actual/rulesx" \
+      "${RREPO}/.actual/rules/../rules" / // /. .; do
+    set_adr_refresh_root "$d" && printf '%s;' "$ADR_REFRESH_ROOT" || printf 'none;'
+  done )
+want="${RREPO};${RREPO};${RREPO};${RREPO};${RREPO};${RREPO};${RREPO};${RREPO};${RREPO};${RREPO};/;/;"
+want="${want}none;none;none;none;none;none;none;none;"
+if [ "$got" = "$want" ]; then
+  pass "set_adr_refresh_root: every spelling of a .actual/rules folder names its root, and nothing else does"
+else
+  fail "set_adr_refresh_root mapped a spelling wrongly" "got=$got want=$want"
+fi
 rm -f "$RCALLS"
 run_hook_cwd "${HOOKS_DIR}/rules-brief.sh" "${RESOLVED}/posttooluse-read-governed.json" "$REPO_WITH_RULES" \
   "${REPO_WITH_RULES}/src/deep" ACTUAL_TEST_CALLS="$RCALLS" >/dev/null

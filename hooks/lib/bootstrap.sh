@@ -580,6 +580,35 @@ ADR_REFRESH_ROOT=""
 # the same answer and would otherwise spawn `git rev-parse` again.
 ADR_REFRESH_REPO_ROOT=""
 
+# Sets ADR_REFRESH_ROOT to the folder whose .actual/rules/ the directory $1 is,
+# and returns 1, leaving it empty, when $1 is no such folder. Only the spelling
+# counts: `//`, `/./` and a trailing `/` or `/.` name the same folder, so they
+# name the same root (#204). `..` and symlinks are left as written. A relative
+# directory counts from the working directory, as rules_present reads it.
+set_adr_refresh_root() {
+  local dir="$1"
+  ADR_REFRESH_ROOT=""
+  case "$dir" in
+    /*) ;;
+    *) dir="${PWD%/}/$dir" ;;
+  esac
+  while :; do
+    case "$dir" in
+      *//*) dir="${dir%%//*}/${dir#*//}" ;;
+      */./*) dir="${dir%%/./*}/${dir#*/./}" ;;
+      /.) dir=/ ;;
+      ?*/.) dir=${dir%/.} ;;
+      ?*/) dir=${dir%/} ;;
+      *) break ;;
+    esac
+  done
+  case "$dir" in
+    */.actual/rules) ADR_REFRESH_ROOT=${dir%/.actual/rules} ;;
+    *) return 1 ;;
+  esac
+  [ -n "$ADR_REFRESH_ROOT" ] || ADR_REFRESH_ROOT=/
+}
+
 # Run the refresh for this hook. $1 is tool or turn (the time box above); $2 =
 # recheck asks a CLI again that the cache says has no refresh, which preflight.sh
 # does once a session and turn-start.sh once a prompt, as they re-read the
@@ -589,26 +618,16 @@ ADR_REFRESH_REPO_ROOT=""
 # ran at all, for rules-brief.sh's ACTUAL_HOOK_DEBUG trace.
 ADR_REFRESH_EXIT=""
 adr_refresh_step() {
-  local tier="$1" mode="${2:-}" ms limit errfile status file="" verdict="" rules
+  local tier="$1" mode="${2:-}" ms limit errfile status file="" verdict=""
   ADR_REFRESH_STATE=off ADR_REFRESH_REPORT="" ADR_REFRESH_ROOT="" ADR_REFRESH_REPO_ROOT="" ADR_REFRESH_EXIT=""
   if hooks_off; then
     return 1
   fi
 
   # The refresh writes <root>/.actual/rules/, so a rules directory moved
-  # elsewhere names its root only when it is such a folder itself. A relative
-  # one counts from the working directory, as rules_present reads it.
+  # elsewhere names its root only when it is such a folder itself.
   if [ -n "${ACTUAL_RULES_DIR:-}" ]; then
-    rules=${ACTUAL_RULES_DIR%/}
-    case "$rules" in
-      /*) ;;
-      *) rules="${PWD%/}/${rules#./}" ;;
-    esac
-    case "$rules" in
-      */.actual/rules) ADR_REFRESH_ROOT=${rules%/.actual/rules} ;;
-      *) return 1 ;;
-    esac
-    [ -n "$ADR_REFRESH_ROOT" ] || ADR_REFRESH_ROOT=/
+    set_adr_refresh_root "$ACTUAL_RULES_DIR" || return 1
   else
     ADR_REFRESH_REPO_ROOT=$(resolve_repo_root)
     ADR_REFRESH_ROOT=$ADR_REFRESH_REPO_ROOT
