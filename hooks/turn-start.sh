@@ -18,15 +18,16 @@
 # leaves the Stop check diffing against HEAD as it did before this hook existed.
 #
 # The one exception, on both hosts: in a repository with rules, a CLI that is
-# missing, cannot run, or is too old for this plugin (cli_block_message), or
-# one that refuses this plugin's version (exit VERSION_BLOCK_EXIT), adds a
+# missing, cannot run, or is too old for this plugin (cli_block_message) adds a
 # message to the prompt that tells the agent governance is not running and
 # what to install or run (emit_version_block). The prompt still goes through,
 # so the user can ask the agent to fix the CLI from the same session; blocking
 # it would leave no way out but another terminal. Governance that cannot run
 # must still not look like governance that passed: the edit, plan and Stop
 # gates keep refusing until the CLI works, and the next prompt after that is
-# governed as usual.
+# governed as usual. A CLI that refuses this plugin's version, or itself (exit
+# VERSION_BLOCK_EXIT), still blocks the prompt (emit_version_block
+# UserPromptRefusal says why).
 #
 # Codex (ACTUAL_HOOK_HOST=codex) sends the same event, and there the CLI may
 # answer. Codex has no mod to ask the user when a check blocks, so the gates
@@ -132,7 +133,7 @@ if [ -n "${ACTUAL_TURN_START_LOG:-}" ]; then
 fi
 if [ "$status" -eq "$VERSION_BLOCK_EXIT" ]; then
   adr_refresh_keep_news
-  emit_version_block UserPromptSubmit "$(version_refusal "$stderr_file")"
+  emit_version_block UserPromptRefusal "$(version_refusal "$stderr_file")"
   exit 0
 fi
 if [ "$status" -eq 0 ] && is_codex_host && forward_codex_reply "$reply" "stop context"; then
