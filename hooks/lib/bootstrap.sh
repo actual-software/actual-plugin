@@ -1008,7 +1008,8 @@ docs_adr_decision_files() {
 # needs would otherwise leave the user believing their work is checked when it
 # is not. Each hook blocks in its own event's way (emit_version_block), and the
 # message says what to install or run. The prompt itself still goes through,
-# so the user can ask the agent to run that. The CLI makes the same call from its
+# so the user can ask the agent to run that, except when the CLI refuses (exit
+# VERSION_BLOCK_EXIT, below), which blocks the prompt too. The CLI makes the same call from its
 # side: it refuses a plugin, or itself, that is too old with exit
 # VERSION_BLOCK_EXIT and a one-line message on stderr (version_refusal).
 
@@ -1290,6 +1291,14 @@ ASK_AGENT_ADVICE='Your prompts still reach the agent, so you can also ask it to 
 #                     governance is off and how to fix it, so the user can ask
 #                     it to (version_block_for_prompt). Blocking the prompt
 #                     would leave no way to fix it from inside the session.
+#   UserPromptRefusal the CLI refused this plugin or itself (exit
+#                     VERSION_BLOCK_EXIT): the prompt is not processed, and the
+#                     user sees why. Unlike a missing or old CLI, `actual
+#                     --version` still answers here, and a plugin update needs a
+#                     restart, so the agent could not fix it in this session;
+#                     and only the brief call sees this refusal, which
+#                     rules-brief.sh skips when briefing is off or the mod
+#                     briefs, so an edit could get through unrefused.
 #   PreToolUse        the tool call is denied.
 #   Stop              the turn continues once so the agent tells the user;
 #                     when this Stop already follows one a hook forced
@@ -1302,6 +1311,7 @@ emit_version_block() {
   msg=$(json_escape "$2")
   case "$1" in
     UserPromptSubmit) emit_prompt_context_raw "$(json_escape "$(version_block_for_prompt "$2")")" ;;
+    UserPromptRefusal) printf '{"decision":"block","reason":"%s"}\n' "$msg" ;;
     PreToolUse)
       printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' \
         "$(json_escape "$(version_block_for_agent "$2")")"

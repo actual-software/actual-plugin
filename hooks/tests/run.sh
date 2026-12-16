@@ -269,6 +269,7 @@ codex Read rules-brief.sh codex-posttooluse-bash-cat.json'
 gate_expect() {
   case "$2" in
     UserPromptSubmit) printf 'prompt %s' "$1" ;;
+    UserPromptRefusal) printf 'block %s' "$1" ;;
     PreToolUse) printf 'deny Actual governance is not running in this repository. Tell the user: %s Do not run an install or upgrade command unless the user asks you to.' "$1" ;;
     Stop) printf 'block Actual governance is not running in this repository. Tell the user: %s Do not run an install or upgrade command unless the user asks you to.' "$1" ;;
     StopActive) printf 'notice %s' "$1" ;;
@@ -293,6 +294,9 @@ while IFS='|' read -r cond envs msg_claude msg_codex; do
     # A refusal comes from a hook-mode call, which SessionStart never makes:
     # the session starts as usual and the first prompt is the one refused.
     case "$cond:$event" in *refused*:SessionStart) want=context ;; esac
+    # A refusal still blocks the prompt: --version answers, a plugin update
+    # needs a restart, and only the brief call would refuse an edit.
+    case "$cond:$event" in *refused*:UserPromptSubmit) want=$(gate_expect "$msg" UserPromptRefusal) ;; esac
     # shellcheck disable=SC2086
     if [ "${envs%%=*}" = NO_CLI ]; then
       st=$(NO_CLI=1 gate_run "$host" "$script" "$fixture" "$REPO_WITH_RULES")
@@ -310,13 +314,13 @@ done <<<"$GATE_CASES"
 
 # A warning the CLI logs before its refusal is not part of the message.
 gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" ACTUAL_TEST_REFUSE=cli ACTUAL_TEST_VERSION=0.20.0 ACTUAL_TEST_REFUSE_WARN=1 >/dev/null
-want=$(gate_expect 'actual 0.20.0 is no longer supported (minimum 0.21.0). Run "actual self-update", then try again.' UserPromptSubmit)
+want=$(gate_expect 'actual 0.20.0 is no longer supported (minimum 0.21.0). Run "actual self-update", then try again.' UserPromptRefusal)
 [ "$(gate_shape)" = "$want" ] && pass "exit 78 after a logged warning: only the refusal line is shown" \
   || fail "exit 78 after a logged warning" "got=[$(gate_shape)]"
 
 # An exit 78 with nothing on stderr still says what to do.
 GATE_FALLBACK='The actual CLI refused to run with this Actual plugin. Run "actual self-update" and "actual plugin update", then start a new session.'
-for pair in "turn-start.sh userpromptsubmit-turn.json UserPromptSubmit" "plan-gate.sh pretooluse-plan-file.json PreToolUse"; do
+for pair in "turn-start.sh userpromptsubmit-turn.json UserPromptRefusal" "plan-gate.sh pretooluse-plan-file.json PreToolUse"; do
   read -r script fixture event <<<"$pair"
   gate_run claude "$script" "$fixture" "$REPO_WITH_RULES" ACTUAL_TEST_REFUSE=silent >/dev/null
   [ "$(gate_shape)" = "$(gate_expect "$GATE_FALLBACK" "$event")" ] && pass "exit 78 with empty stderr: ${script} shows the fallback" \
@@ -350,6 +354,22 @@ for off in ACTUAL_RULES_BRIEF_WRITES=off CLAUDE_PLUGIN_OPTION_BRIEFWRITES=false 
   else
     fail "${off}: the edit block or the brief is wrong" "missing=[$a] working=[$b] calls=$(cat "${WORK}/wo-calls" 2>/dev/null)"
   fi
+done
+
+# A refusal (exit 78) is only seen by a CLI call, so with briefing off for
+# writes, or left to the mod, the edit hook cannot deny the edit. The prompt
+# is what stops it: a refusal blocks it whatever the briefing switches say, so
+# letting other prompts through (#188) opens no way to edit ungoverned.
+for off in ACTUAL_RULES_BRIEF_WRITES=off CLAUDE_PLUGIN_OPTION_BRIEFWRITES=false ACTUAL_RULES_BRIEF=off ACTUAL_SKILL_MOD_SESSION=test-session-read; do
+  for refuse in plugin cli; do
+    gate_run claude turn-start.sh userpromptsubmit-turn.json "$REPO_WITH_RULES" "$off" ACTUAL_TEST_REFUSE="$refuse" ACTUAL_TEST_VERSION=0.20.0 >/dev/null
+    got=$(gate_shape)
+    if [ "${got%% *}" = block ]; then
+      pass "${off}, CLI refused the ${refuse} (exit 78): the prompt is blocked"
+    else
+      fail "${off}, CLI refused the ${refuse} (exit 78): the prompt" "got=[$got]"
+    fi
+  done
 done
 
 # Controls: none of these is a version block, on any hook.
