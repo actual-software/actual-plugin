@@ -162,6 +162,7 @@ actual adr create "<title>" \
 
 - `--json` prints `adr_id`, `status`, `decision_file`, the new file under `docs/adr/`, and `rule_file`, its rule file under `.actual/rules/`.
 - The CLI runs Actual AI's save check first. When the decision would be refused it writes nothing, lists each reason and exits 1: fix the draft and run it again.
+- From actual 0.23.0 it also compares the decision with the decision docs under `docs/adr/`, as `actual adr check` does. When it looks like one of them, it writes nothing, names each file it looks like and exits 1. Show the person those files and ask, in one interactive question as above, whether to keep both, fold the new decision into the existing one with `actual adr update`, or drop it. Re-run the same command with `--allow-duplicate` only when they say to keep both. Before 0.23.0 the CLI writes it anyway, and **Check the file** finds the duplicate afterwards.
 - The file's name starts with the decision's new id, so `create` can't replace a file the repository has.
 - Never pass `--status draft`. Signed out, the CLI refuses it (exit 2).
 
@@ -177,6 +178,8 @@ actual adr create "<title>" \
   --status accepted \
   --json
 ```
+
+If the checkout's repository isn't in Actual AI and the CLI can't add it (under CI, or after an admin removed it), `create` says so on stderr and writes into `docs/adr/` as it does signed out. Its result is then the signed-out one, and from actual 0.23.0 it refuses a look-alike under `docs/adr/` the same way.
 
 Pass `--status accepted` only for an ADR the person chose to accept. Without it, the CLI saves a draft from an agent's shell. Never add it on your own. Leave out `--deciders`, which only a signed-out `create` takes.
 
@@ -230,14 +233,14 @@ Signed out it sends nothing: the CLI refuses `--all` (exit 2), since sending nee
 
 ## Check the file
 
-Signed out, check the file after a create or an update:
+Signed out, or when a signed-in `create` wrote into `docs/adr/`, check the file after a create or an update:
 
 ```bash
 actual adr check <decision_file> --json
 ```
 
 - **`files`.** Each file's `ok`, with `problems` (a failure, exit 1) and `warnings`. Fix a failure in the sections you added, then check again.
-- **`duplicates`.** A new file and a likely duplicate of it in the repository (`other_file`), with the matching title and policies under `overlap`. A duplicate doesn't fail the check. Show it to the person and ask whether to keep the new ADR, fold it into the existing one or remove the new one with `actual adr delete <adr_id>`. Remove nothing without their answer.
+- **`duplicates`.** A new file and a likely duplicate of it in the repository (`other_file`), with the matching title and policies under `overlap`. A duplicate doesn't fail the check. After a create run with `--allow-duplicate`, the person already chose to keep both: report the pair and ask nothing more. Otherwise, as after an update or a create with a CLI before 0.23.0, show it to the person and ask whether to keep the new ADR, fold it into the existing one or remove the new one with `actual adr delete <adr_id>`. Remove nothing without their answer.
 
 Signed in there's no file to check: Actual AI ran the save check as it saved the decision, and `create` refused a likely duplicate unless the person chose to keep it.
 

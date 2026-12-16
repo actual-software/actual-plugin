@@ -634,13 +634,13 @@ actual adr-bot --no-tailor
 
 ### AdrDuplicate
 
-**Cause**: A signed-in `actual adr create` found decisions in the repository that look like the one it was about to send, or the file it was given is already a decision in Actual AI, so it sent nothing.
+**Cause**: Signed in, `actual adr create` found decisions in the repository that look like the one it was about to send, or the file it was given is already a decision in Actual AI, so it sent nothing. From CLI 0.23.0, the `create` that writes into `docs/adr/` (signed out, or signed in when the checkout's repository isn't in Actual AI) found decision docs there that look like the new one, so it wrote nothing.
 
-**Display**: "This decision looks like one the repository already has, so nothing was sent:" followed by each look-alike's id and title, or "This file is already decision <id> in Actual AI (...), so nothing was sent."
+**Display**: "This decision looks like one the repository already has, so nothing was sent:" followed by each look-alike's id and title, or "This file is already decision <id> in Actual AI (...), so nothing was sent." Writing into `docs/adr/`: "This decision looks like one already under docs/adr/, so nothing was written:" ("looks like some" when it names several) followed by each look-alike's path and title
 
-**Hint**: `Run the same command with --allow-duplicate to save it anyway`, or `actual adr show <id>` for a file already saved
+**Hint**: `Run the same command with --allow-duplicate to save it anyway`, or `actual adr show <id>` for a file already saved. Writing into `docs/adr/`: `Run the same command with --allow-duplicate to write it anyway`
 
-**Fix**: Show the user the decision it names (`actual adr show <id>`). Update that one instead, or pass `--allow-duplicate` only when the user wants both.
+**Fix**: Show the user the decision it names (`actual adr show <id>`, or the file it names under `docs/adr/`). Update that one instead, or pass `--allow-duplicate` only when the user wants both.
 
 ### SelfUpdateFailed
 

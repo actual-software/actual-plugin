@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each GitHub Release now also carries `SHA256SUMS.minisig`, a signature from the plugin's release key, so you can check that a download's `SHA256SUMS` is the one Actual published. Thanks @hisourav4u (#148). See [Verify a release](https://docs.actual.ai/install-plugin#verify-a-release)
 
 ### Changed
+- With Actual CLI 0.23.0 or later, when you're signed out, or signed in where your repository isn't in Actual AI, and a new decision looks like one already under `docs/adr/`, your agent shows you the match and asks what to do, and writes the new one only if you say to keep both. Before, it could tell you that keeping both needed a sign-in. Requested by @Tj-Github30 in [#201](https://github.com/actual-software/actual-plugin/issues/201). See [adr-draft](https://docs.actual.ai/plugin/skills/adr-draft)
 - The plugin now updates only to published releases, so every copy of a version is the same and each update comes with its release notes. You don't need to do anything: the install commands are the same, and your current install keeps working and updates to the next release. See [Install the plugin](https://docs.actual.ai/install-plugin)
 
 ### Fixed
