@@ -742,7 +742,7 @@ through so the user can ask the agent to fix the CLI:
 | Event | Hook | What happens |
 |-------|------|--------------|
 | `SessionStart` | `preflight.sh` | The user sees the message, followed by `Your prompts still reach the agent, so you can also ask it to fix this for you.` (`ASK_AGENT_ADVICE`) |
-| `UserPromptSubmit` | `turn-start.sh` | The prompt goes through, with `additionalContext` that tells the agent edits, plans and turn ends are refused, gives it the message for the user, and says to run an install or upgrade only when the user asks; the next prompt after `actual --version` answers is governed again, with no restart. When the CLI refuses the plugin's version or itself (exit 78), the prompt is blocked with the CLI's message instead: `--version` still answers then, and a plugin update needs a restart |
+| `UserPromptSubmit` | `turn-start.sh` | The prompt goes through, with `additionalContext` that tells the agent edits and plans are refused and nothing is checked, not to work around that with shell commands, gives it the message for the user, and says to run an install or upgrade only when the user asks; the next prompt after `actual --version` answers is governed again, with no restart. When the CLI refuses the plugin's version or itself (exit 78), the prompt is blocked with the CLI's message instead: `--version` still answers then, and a plugin update needs a restart |
 | `PreToolUse` on `ExitPlanMode` | `plan-gate.sh` | The plan is denied |
 | `PreToolUse` on `Edit\|Write` (Codex: `apply_patch`) | `rules-brief.sh` | The edit is denied |
 | `Stop` | `impl-gate.sh` | The turn continues once so the agent tells the user; when the `Stop` already follows one a hook forced (`stop_hook_active`), only the user is told, so it cannot loop |

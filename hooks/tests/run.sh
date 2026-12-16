@@ -244,7 +244,7 @@ gate_shape() {
 
 # What the agent reads around the message when a prompt goes through while the
 # CLI cannot govern (#188), and what the user reads after it as a session starts.
-GATE_PROMPT_HEAD='Actual governance is not running in this repository, so until the actual CLI works again, edits, plans and the end of each turn are refused. Tell the user in your reply: '
+GATE_PROMPT_HEAD='Actual governance is not running in this repository: until the actual CLI works again, edits and plans are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: '
 GATE_PROMPT_TAIL=' Do not run an install or upgrade command unless the user asks you to. If they ask, run it, then check with actual --version: once that answers, their next prompt is checked as usual, with no restart.'
 GATE_ASK_AGENT='Your prompts still reach the agent, so you can also ask it to fix this for you.'
 

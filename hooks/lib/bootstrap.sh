@@ -1277,7 +1277,7 @@ version_block_for_agent() {
 # (cli_block_message refresh), so the first prompt after a fix is governed
 # again without a restart.
 version_block_for_prompt() {
-  printf 'Actual governance is not running in this repository, so until the actual CLI works again, edits, plans and the end of each turn are refused. Tell the user in your reply: %s Do not run an install or upgrade command unless the user asks you to. If they ask, run it, then check with actual --version: once that answers, their next prompt is checked as usual, with no restart.' "$1"
+  printf 'Actual governance is not running in this repository: until the actual CLI works again, edits and plans are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: %s Do not run an install or upgrade command unless the user asks you to. If they ask, run it, then check with actual --version: once that answers, their next prompt is checked as usual, with no restart.' "$1"
 }
 
 # What the user reads as a session starts while the CLI cannot govern: their
