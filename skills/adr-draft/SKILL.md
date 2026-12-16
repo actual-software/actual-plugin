@@ -19,7 +19,7 @@ description: >-
 
 # Draft an ADR
 
-Create, change or remove one ADR with `actual adr create`, `update` or `delete`. Where an ADR lives depends on the sign-in. Signed out, it's an accepted decision doc in `docs/adr/` with the rule file that `plan-check` and `impl-check` read in `.actual/rules/`, so the checks enforce it at once. Signed in, it's a decision in Actual AI, where drafts and publishing live, and no file goes into `docs/adr/`. Draft only what warrants an ADR, and change nothing the person didn't agree to.
+Create, change or remove one ADR with `actual adr create`, `update` or `delete`. Where an ADR lives depends on the sign-in. Signed out, it's an accepted decision doc in `docs/adr/` with the rule file that `plan-check` and `impl-check` read in `.actual/rules/`, so the checks enforce it at once on the files its scope matches. Signed in, it's a decision in Actual AI, where drafts and publishing live, and no file goes into `docs/adr/`. Draft only what warrants an ADR, and change nothing the person didn't agree to.
 
 ## Check the CLI
 
@@ -130,7 +130,7 @@ For a delete, show the ADR in full and say what removing it does. Signed out, it
 
 Show the draft in full, or the change before and after, then ask in one interactive question call (`AskUserQuestion` in Claude Code):
 
-- **Create, signed out.** Create it or not. Say that it's written to `docs/adr/` as accepted and the checks enforce it at once.
+- **Create, signed out.** Create it or not. Say that it's written to `docs/adr/` as accepted and the checks enforce it at once on the files its scope matches.
 - **Create, signed in.** Create it as accepted (recommended): the decision is settled as written and governs once it's saved. Create it as a draft: it's still open, and governs once someone publishes it. Or don't create it.
 - **Update.** Apply the change or not.
 - **Delete.** Delete it or keep it.
@@ -161,6 +161,7 @@ actual adr create "<title>" \
 ```
 
 - `--json` prints `adr_id`, `status`, `decision_file`, the new file under `docs/adr/`, and `rule_file`, its rule file under `.actual/rules/`.
+- From a CLI newer than 0.23.0, `warnings` holds a warning naming each `--scope` glob that matches no file in the repository, with the `actual adr update` that fixes them; it's left out when there are none. The decision is still written, exactly as the person approved it. Pass the warning on, and ask whether to fix the glob with that command or keep it for files that come later. When the warning names every glob of the scope that doesn't start with `!`, the checks don't apply the decision yet: tell the person so, instead of saying the checks enforce it.
 - The CLI runs Actual AI's save check first. When the decision would be refused it writes nothing, lists each reason and exits 1: fix the draft and run it again.
 - From actual 0.23.0 it also compares the decision with the decision docs under `docs/adr/`, as `actual adr check` does. When it looks like one of them, it writes nothing, names each file it looks like and exits 1. Show the person those files and ask, in one interactive question as above, whether to keep both, fold the new decision into the existing one with `actual adr update`, or drop it. Re-run the same command with `--allow-duplicate` only when they say to keep both. Before 0.23.0 the CLI writes it anyway, and **Check the file** finds the duplicate afterwards.
 - The file's name starts with the decision's new id, so `create` can't replace a file the repository has.
@@ -199,7 +200,7 @@ actual adr update <id> \
   --json
 ```
 
-- **Exit 0.** The change is saved. Signed out, the output names the `file` and the `rule_files` it rewrote, so the checks read the change at once. Signed in, `decision` is the decision as saved; run `actual adr refresh` to bring an accepted decision's rule file in step now, and leave any `create --all` it names to "Files in docs/adr/ that Actual AI doesn't have" below. Editing the policy list can change policy ids, so read them again with `actual adr show <id>` before another edit.
+- **Exit 0.** The change is saved. Signed out, the output names the `file` and the `rule_files` it rewrote, so the checks read the change at once. From a CLI newer than 0.23.0, a new `--scope` glob that matches no file gets a warning, as in a create; pass it on to the person. Signed in, `decision` is the decision as saved; run `actual adr refresh` to bring an accepted decision's rule file in step now, and leave any `create --all` it names to "Files in docs/adr/ that Actual AI doesn't have" below. Editing the policy list can change policy ids, so read them again with `actual adr show <id>` before another edit.
 - **Exit 1.** A value didn't parse, or the content was refused, and the error lists the reasons. Fix the change and run it again.
 - **Exit 2.** As for `create`: the sign-in lapsed, there's no access, or the CLI couldn't tell which repository in Actual AI the checkout is.
 - **Exit 3.** No ADR has that id, a policy id isn't the decision's, or the ADR can't take the change. Signed out, that's a draft, which needs `actual adr publish <id>` first (the person's call); a superseded, deprecated, rejected, retired, obsolete, declined, abandoned or superceded file, which stays retired unless the person wants that decision back; or a file holding text or header fields outside the layout `create` writes, which `update` won't drop. For a retired file the person wants changed, or a file `update` won't write back, make the change in the file itself with the person's yes and check it as below; `actual adr refresh` then brings its rule file in step. Signed in, an archived decision can't change until it's restored.
@@ -248,7 +249,7 @@ Signed in there's no file to check: Actual AI ran the save check as it saved the
 
 Tell the person what changed:
 
-- **Signed out.** The file in `docs/adr/` and its rule file in `.actual/rules/`, written, rewritten or removed, so the checks follow at once. Both are theirs to commit with the change.
+- **Signed out.** The file in `docs/adr/` and its rule file in `.actual/rules/`, written, rewritten or removed, so the checks follow at once. Both are theirs to commit with the change. Repeat any scope warning the CLI gave.
 - **Signed in.** The decision's id and status in Actual AI. A create writes no local file: `actual adr refresh` writes an accepted decision's rule file into `.actual/rules/`, and it's theirs to commit. In a repository connected to GitHub, Actual AI's sync pull request writes the same file, so they can instead delete theirs before pulling that merge. If `create` added the repository to Actual AI, say so and how to undo it. For a draft, say how to publish it.
 
 ## Failure and completion
