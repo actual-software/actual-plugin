@@ -80,8 +80,9 @@ is_within() {
   [ "$inner" = "$outer" ] || [ "${inner#"${outer}/"}" != "$inner" ]
 }
 
-# Resolve the repository root the hook is running against -- the checkout whose
-# .actual/rules/ must govern this decision.
+# The folder the session starts in, and the git toplevel of cwd, on two lines (the
+# toplevel is empty outside a repository). The start is the checkout, or the
+# subproject of it, whose .actual/rules/ would govern this decision.
 #
 # Two signals, neither sufficient alone:
 #
@@ -110,8 +111,8 @@ is_within() {
 # subproject Codex was started in is deeper than the git toplevel and wins. A
 # CLAUDE_PROJECT_DIR inherited from an enclosing Claude Code session names that
 # session's project, not this one, so it is ignored there.
-resolve_repo_root() {
-  local project_dir here git_root
+session_roots() {
+  local project_dir here git_root root
 
   here=$(pwd -P 2>/dev/null) || here="$PWD"
   if is_codex_host; then
@@ -125,27 +126,105 @@ resolve_repo_root() {
     git_root=$(canonical_dir "$git_root") || git_root=""
   fi
 
-  # Only one signal available.
-  if [ -z "$project_dir" ]; then
-    [ -n "$git_root" ] && { printf '%s' "$git_root"; return 0; }
-    printf '%s' "$here"
-    return 0
-  fi
-  if [ -z "$git_root" ]; then
-    printf '%s' "$project_dir"
-    return 0
-  fi
-
   # Both known: the deeper of the two when nested, else the active checkout.
-  if is_within "$project_dir" "$git_root"; then
-    printf '%s' "$git_root"
+  if [ -z "$project_dir" ]; then
+    root=${git_root:-$here}
+  elif [ -z "$git_root" ]; then
+    root=$project_dir
+  elif is_within "$project_dir" "$git_root"; then
+    root=$git_root
+  elif is_within "$git_root" "$project_dir"; then
+    root=$project_dir
+  else
+    root=$git_root
+  fi
+  printf '%s\n%s' "$root" "$git_root"
+}
+
+# The file whose presence in a folder's .actual/rules/ says "no rules govern this
+# folder, and none from above either". An empty folder cannot say it: git does not
+# track one. It must not end in .md, or it would count as a rule file (rules_count).
+RULES_OPT_OUT=.ungoverned
+
+# True when $1 holds the opt-out marker: the exact name (a listing, so a disk that
+# ignores case does not honour .UNGOVERNED), a regular file, and in HEAD. An agent that
+# writes the file, or stages it with git add, is not opting out. git runs only when the
+# file exists.
+has_opt_out() (
+  local dir="$1/.actual/rules" f
+  set +f
+  for f in "$dir"/.*; do
+    [ "${f##*/}" = "$RULES_OPT_OUT" ] || continue
+    [ -f "$f" ] && [ ! -L "$f" ] || return 1
+    git -C "$1" cat-file -e "HEAD:./.actual/rules/$RULES_OPT_OUT" 2>/dev/null
+    return
+  done
+  return 1
+)
+
+# The folder whose rules govern a session rooted at $1, whose git toplevel is $2
+# (empty outside a repository), in RULES_OWNER, and the folder whose opt-out marker
+# ended the walk in RULES_OPT_OUT_AT (empty when none did). A folder with rules
+# governs itself. A rule-less one is governed by the nearest folder above it that has
+# them, unless a folder on the way holds the opt-out marker. The walk ends at the first
+# folder with a .git entry (a file or a folder, so a nested repository, a worktree and
+# a submodule count) and at $2, so another checkout's rules are not borrowed. It does
+# not run without a toplevel (or with / as one), for a start outside it, or under
+# ACTUAL_RULES_DIR, which names its own. Decision files under docs/adr/ do not count:
+# until the refresh has written rules from them, the folder above governs.
+rules_walk() {
+  local dir="$1" top="${2%/}"
+  RULES_OWNER=$1 RULES_OPT_OUT_AT=""
+  if [ -z "$top" ] || [ "$dir" = "$top" ] || [ -n "${ACTUAL_RULES_DIR:-}" ] \
+     || ! is_within "$top" "$dir"; then
     return 0
   fi
-  if is_within "$git_root" "$project_dir"; then
-    printf '%s' "$project_dir"
-    return 0
+  while :; do
+    if [ -d "$dir/.actual/rules" ]; then
+      if [ "$(rules_count "$dir/.actual/rules")" -gt 0 ]; then
+        RULES_OWNER=$dir
+        return 0
+      fi
+      has_opt_out "$dir" && { RULES_OPT_OUT_AT=$dir; return 0; }
+    fi
+    [ "$dir" = "$top" ] && break
+    [ "$dir" = / ] && break
+    [ -e "$dir/.git" ] && break
+    dir=${dir%/*}
+    [ -n "$dir" ] || dir=/
+  done
+}
+
+# rules_walk's owner alone.
+rules_owner() {
+  rules_walk "$1" "$2"
+  printf '%s' "$RULES_OWNER"
+}
+
+# The repository root the hook is running against: where the session starts, moved
+# up to the folder whose rules govern it (rules_owner).
+resolve_repo_root() {
+  local roots="" root top
+  roots=$(session_roots)
+  root=${roots%%$'\n'*}
+  top=${roots#*$'\n'}
+  rules_owner "$root" "$top"
+}
+
+# One sentence for the session start when the walk moved: the rules governing it sit
+# above its folder, or an opt-out marker stopped it. Nothing when the folder governs
+# itself.
+owner_notice() {
+  local roots="" start
+  roots=$(session_roots)
+  start=${roots%%$'\n'*}
+  rules_walk "$start" "${roots#*$'\n'}"
+  if [ -n "$RULES_OPT_OUT_AT" ]; then
+    printf 'No rules govern this session: %s/.actual/rules/%s is committed, which switches governance off for that folder and the folders below it that have no rules.' \
+      "$RULES_OPT_OUT_AT" "$RULES_OPT_OUT"
+  elif [ "$RULES_OWNER" != "$start" ]; then
+    printf 'This folder has no rules of its own, so this session is governed by the rules in %s.' "$RULES_OWNER"
   fi
-  printf '%s' "$git_root"
 }
 
 # Directory holding the committed rule files. ACTUAL_RULES_DIR overrides it, which
@@ -573,11 +652,13 @@ ADR_REFRESH_TOOL_EVERY_DEFAULT=300
 ADR_REFRESH_STATE=""
 # The CLI's JSON report when it ran, trimmed.
 ADR_REFRESH_REPORT=""
-# The root the refresh reads and writes: the repository root, or the directory
-# holding ACTUAL_RULES_DIR's .actual/rules/. Empty when none applies.
+# The root the refresh reads and writes: the start folder when it holds decision
+# files, otherwise the folder whose rules govern it, or the directory holding
+# ACTUAL_RULES_DIR's .actual/rules/. Empty when none applies.
 ADR_REFRESH_ROOT=""
-# resolve_repo_root's answer when the step asked for it, for a hook that needs
-# the same answer and would otherwise spawn `git rev-parse` again.
+# resolve_repo_root's answer when the step asked for it (it differs from the
+# refresh root when the start folder holds decision files but no rules yet), for a
+# hook that needs the same answer and would otherwise spawn `git rev-parse` again.
 ADR_REFRESH_REPO_ROOT=""
 
 # Sets ADR_REFRESH_ROOT to the folder whose .actual/rules/ the directory $1 is,
@@ -618,7 +699,7 @@ set_adr_refresh_root() {
 # ran at all, for rules-brief.sh's ACTUAL_HOOK_DEBUG trace.
 ADR_REFRESH_EXIT=""
 adr_refresh_step() {
-  local tier="$1" mode="${2:-}" ms limit errfile status file="" verdict=""
+  local tier="$1" mode="${2:-}" ms limit errfile status file="" verdict="" roots
   ADR_REFRESH_STATE=off ADR_REFRESH_REPORT="" ADR_REFRESH_ROOT="" ADR_REFRESH_REPO_ROOT="" ADR_REFRESH_EXIT=""
   if hooks_off; then
     return 1
@@ -629,8 +710,12 @@ adr_refresh_step() {
   if [ -n "${ACTUAL_RULES_DIR:-}" ]; then
     set_adr_refresh_root "$ACTUAL_RULES_DIR" || return 1
   else
-    ADR_REFRESH_REPO_ROOT=$(resolve_repo_root)
+    roots=$(session_roots)
+    ADR_REFRESH_REPO_ROOT=$(rules_owner "${roots%%$'\n'*}" "${roots#*$'\n'}")
     ADR_REFRESH_ROOT=$ADR_REFRESH_REPO_ROOT
+    if [ -d "${roots%%$'\n'*}/docs/adr" ] && [ "$(docs_adr_decision_files "${roots%%$'\n'*}")" -gt 0 ]; then
+      ADR_REFRESH_ROOT=${roots%%$'\n'*}
+    fi
   fi
 
   [ "${ACTUAL_ADR_REFRESH:-on}" = "off" ] && return 1
@@ -660,6 +745,10 @@ adr_refresh_step() {
     adr refresh --json --root "$ADR_REFRESH_ROOT" --timeout-ms "$ms")
   status=$?
   ADR_REFRESH_EXIT=$status
+  # A refresh at the start folder may have given it rules, so the owner is asked again.
+  if [ -n "$ADR_REFRESH_REPO_ROOT" ] && [ "$ADR_REFRESH_ROOT" != "$ADR_REFRESH_REPO_ROOT" ]; then
+    ADR_REFRESH_REPO_ROOT=$(resolve_repo_root)
+  fi
   if [ "$status" -eq 2 ] && is_unrecognized_adr_refresh "$errfile"; then
     rm -f "$errfile"
     ADR_REFRESH_STATE=unsupported ADR_REFRESH_REPORT=""

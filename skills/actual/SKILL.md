@@ -422,7 +422,7 @@ guarantee nothing gets past it.
 
 ### When the hooks do nothing
 
-Past the ADR refresh step, all hooks are silent no-ops (no output, exit 0) unless the resolved rules directory has at least one Markdown rule file the CLI can read: a regular file, not a symlink, whose name ends in `.md` in any case, such as `R-001.md`, `.architecture.md` or `ADR.MD`, but isn't just `.md` in any case, apart from `plan-approval.sh` once the user turns on unattended mode and `preflight.sh` where `docs/adr/` holds decision files. By default that directory is `.actual/rules/`; `ACTUAL_RULES_DIR` can select another. The refresh is one CLI call per hook in any repository, and in one that no decision governs, its only output is one message, said once: that no decision governs yet, and that the adr-bootstrap skill can draft a first set.
+Past the ADR refresh step, all hooks are silent no-ops (no output, exit 0) unless the resolved rules directory has at least one Markdown rule file the CLI can read: a regular file, not a symlink, whose name ends in `.md` in any case, such as `R-001.md`, `.architecture.md` or `ADR.MD`, but isn't just `.md` in any case, apart from `plan-approval.sh` once the user turns on unattended mode and `preflight.sh` where `docs/adr/` holds decision files or where a committed `.ungoverned` marker stopped the walk. By default that directory is `.actual/rules/` of the folder the session starts in, or, when that folder has no rule file, of the nearest folder above it that does, as far as the git root (see the table below); `ACTUAL_RULES_DIR` can select another. The refresh is one CLI call per hook in any repository, and in one that no decision governs, its only output is one message, said once: that no decision governs yet, and that the adr-bootstrap skill can draft a first set.
 
 The gates also never hard-fail. If the CLI crashes, times out or fails, the hook
 reports the problem and **makes no blocking decision**, leaving the turn to proceed
@@ -490,6 +490,25 @@ specific context:
 
 Otherwise the two are unrelated — a worktree created outside the project root, say —
 and the active checkout under the working directory wins.
+
+The folder this picks is where the session **starts**. Whose rules govern it is a second
+step. A start folder with rule files in its `.actual/rules/` governs itself. A start
+folder without any, such as `packages/api/src` under `packages/api`, is governed by the
+nearest folder above it that has them, as far as the git root, and the hooks say so
+at session start. The walk stops at the first folder with a `.git` entry (a file or a
+folder, so a nested repository, a worktree and a submodule each end it), so another
+checkout's rules are never borrowed. It stops too at a folder that keeps the opt-out
+marker, a file `.actual/rules/.ungoverned` that is not Markdown, and the session is then
+governed by nothing, which the hooks also say at session start. The marker counts only
+once it is committed, so a marker that appears during a session does not switch governance
+off. In a repository that gitignores `.actual/`, `git add` refuses the marker, so it
+never counts there unless someone force-adds it. It guards against a stray marker, not
+against a determined agent, which can still commit it or write its own rule files.
+Any `.md` file in a `.actual/rules/` on the way ends the walk too, even an empty one.
+Decision files in `docs/adr/` do not stop the walk: a session started in a folder that
+has some gets its ADR refresh there, and the folder governs itself once the refresh has
+written rules. Until then the folder above governs. With `ACTUAL_RULES_DIR` set, or
+without a git toplevel, nothing is walked.
 
 Measured on Claude Code **2.1.231**: entering a worktree leaves `CLAUDE_PROJECT_DIR`
 on the original checkout and moves the working directory to
@@ -566,7 +585,7 @@ place that distinction is applied.
 | `ACTUAL_IMPL_CHECK=off` | Disable `impl-gate.sh` alone, the check of each turn's diff; `plan-gate.sh` and briefing keep running. Same as the `implCheck` row; `=on` forces it on over the row |
 | `ACTUAL_RULES_BRIEF_READS=off` | Disable briefing on reads alone: `rules-brief.sh` on `PostToolUse` and the mod's Read and shell-read briefs. Writes are still briefed. Same as the `briefReads` row; `=on` forces it on over the row |
 | `ACTUAL_RULES_BRIEF_WRITES=off` | Disable briefing on writes alone: `rules-brief.sh` on `PreToolUse` (Edit, Write, Codex's apply_patch) and the mod's Edit and Write briefs. Reads are still briefed. Same as the `briefWrites` row; `=on` forces it on over the row |
-| `ACTUAL_RULES_DIR` | Govern against a different rules directory (e.g. a subproject in a monorepo). The governance checks and briefing forward the resolved path to the CLI as `--rules-dir`; `session-end.sh` uses it only to check applicability. `plan-check`/`impl-check` must honor that flag rather than rediscovering rules from cwd. The ADR refresh step runs only for a directory named `.actual/rules`, with the folder holding it as its root, and a relative path counts from the hook's working directory |
+| `ACTUAL_RULES_DIR` | Govern against a different rules directory (e.g. a subproject in a monorepo), which also turns off the walk to the nearest folder above that has rules. The governance checks and briefing forward the resolved path to the CLI as `--rules-dir`; `session-end.sh` uses it only to check applicability. `plan-check`/`impl-check` must honor that flag rather than rediscovering rules from cwd. The ADR refresh step runs only for a directory named `.actual/rules`, with the folder holding it as its root, and a relative path counts from the hook's working directory |
 | `ACTUAL_PLAN_CHECK_MAX_ROUNDS` | Override `plan-check --claude-hook`'s round limit (default 3). Independent of the variable below — the two commands' revision loops are budgeted separately, even though they share session state |
 | `ACTUAL_TURN_START_LOG` | Path of a file `turn-start.sh` appends the CLI's output, stderr and exit status to, for diagnosing a turn-start record that is never written. Unset by default. Setting it only adds that file: what the hook returns, such as the ADR refresh's news, word that the CLI is missing or can't govern, or in Codex the CLI's reply, is the same either way, and the hook writes nothing to stderr |
 | `ACTUAL_IMPL_CHECK_MAX_ROUNDS` | Override `impl-check --claude-hook`'s round limit (default 3) |

@@ -657,8 +657,9 @@ async function readEnvSettings($) {
 //
 // So the mod asks git the same question the hook asks, and applies the same
 // rule: when CLAUDE_PROJECT_DIR and the git toplevel are nested, the deeper
-// path is the more specific context and wins; otherwise the active checkout
-// does. See resolve_repo_root in bootstrap.sh for why each case is that way.
+// path is where the session starts; otherwise the active checkout does. From
+// that start the walk in rulesOwner moves up to the folder whose rules govern
+// it. See resolve_repo_root in bootstrap.sh for why each case is that way.
 // One git spawn per session and project root, cached. `/cd` and a worktree
 // move change $.session.root() and a shell `cd` does not, so only a real move
 // asks again.
@@ -727,7 +728,7 @@ const briefReadsV2 = new Map();
 // the listing signature the answer was made under.
 const rulesAreV2 = new Map();
 
-// The rule files governedRulesDir last saw in each directory, and a signature of
+// The rule files governedRoot last saw in each directory, and a signature of
 // their names, sizes and mtimes, so the ADR header v2 check reads them without
 // listing the directory a second time and knows when its answer has gone stale.
 const ruleFileListing = new Map();
@@ -796,7 +797,7 @@ function hasV2Header(text) {
 //
 // The files are read in-process (no spawn), and only when the CLI lacks the
 // marker, so a current CLI and a v1 repository on a current CLI pay nothing.
-// The answer is cached against the directory listing governedRulesDir already
+// The answer is cached against the directory listing governedRoot already
 // fetched on this call (names, sizes, mtimes), so it holds while the rule files
 // do and is asked again the moment one is added, removed or rewritten: a
 // repository converted to v2 mid-session is caught on the next read, as the
@@ -835,7 +836,13 @@ async function resolveRepoRoot($, sessionId, cwd) {
   const sessionRoot = await $.session.root();
   if (!launchRoot) launchRoot = sessionRoot;
   const key = `${sessionId}\n${sessionRoot}`;
-  if (repoRoots.has(key)) return repoRoots.get(key);
+  if (!repoRoots.has(key)) repoRoots.set(key, await probeStartRoot($, sessionRoot, cwd));
+  const { start, gitRoot } = repoRoots.get(key);
+  // Walked on every call, as the hooks walk, so rules added or removed mid-session count.
+  return rulesOwner($, start, gitRoot);
+}
+
+async function probeStartRoot($, sessionRoot, cwd) {
   let gitRoot = null;
   try {
     // Run in the root the answer is cached under, not the caller's cwd: the
@@ -856,20 +863,62 @@ async function resolveRepoRoot($, sessionId, cwd) {
   // and where git runs, which is the part of the gates' answer that follows
   // their cwd.
   const projectDir = (await $.env.get('CLAUDE_PROJECT_DIR')) || launchRoot;
-  const root = deeperOf(projectDir || null, gitRoot) ?? cwd;
-  repoRoots.set(key, root);
-  return root;
+  return { start: deeperOf(projectDir || null, gitRoot) ?? cwd, gitRoot };
 }
 
-async function resolveRulesDir($, sessionId, cwd) {
-  const override = await $.env.get('ACTUAL_RULES_DIR');
-  if (override) return override;
-  const root = await resolveRepoRoot($, sessionId, cwd);
-  if (!root) return null;
-  return `${root.replace(/\/+$/, '')}/.actual/rules`;
+// The opt-out marker's name, as in bootstrap.sh's RULES_OPT_OUT.
+const RULES_OPT_OUT = '.ungoverned';
+
+// The rule files in a folder's .actual/rules/ and whether it holds a marker by that exact
+// name. A folder that cannot be listed has neither.
+async function listRulesDir($, dir) {
+  try {
+    const entries = (await $.fs.list(`${dir}/.actual/rules`)) ?? [];
+    return {
+      rules: entries.filter(isRuleFile).length,
+      marker: entries.some((e) => e.name === RULES_OPT_OUT && e.kind === 'file'),
+    };
+  } catch {
+    return { rules: 0, marker: false };
+  }
 }
 
-// The rules directory, but only when it holds a rule file -- rules_present in
+// has_opt_out in bootstrap.sh: a marker counts only when it is in HEAD, so a file the agent writes
+// or stages is not an opt-out. Asked only where a marker exists.
+async function markerCommitted($, dir) {
+  try {
+    const run = await $.process.run(['git', 'cat-file', '-e', `HEAD:./.actual/rules/${RULES_OPT_OUT}`], {
+      cwd: dir,
+      timeoutMs: SPAWN_TIMEOUT_MS,
+    });
+    return run.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
+// rules_owner in bootstrap.sh: the folder whose rules govern a session rooted at `start`. A
+// folder with rules governs itself. A rule-less one is governed by the nearest folder above it
+// that has them, unless one on the way holds a committed opt-out marker. The walk ends at the
+// first folder with a .git entry (a nested repository, a worktree or a submodule) and at the git
+// toplevel, and never runs without one or under ACTUAL_RULES_DIR. Decision files under docs/adr/
+// do not count: until the hooks' refresh has written rules from them, the folder above governs.
+async function rulesOwner($, start, gitRoot) {
+  const top = gitRoot ? gitRoot.replace(/\/+$/, '') : null;
+  if (!top || start === top || !start.startsWith(`${top}/`) || (await $.env.get('ACTUAL_RULES_DIR'))) return start;
+  for (let dir = start; ; dir = dir.slice(0, dir.lastIndexOf('/'))) {
+    const { rules, marker } = await listRulesDir($, dir);
+    if (rules > 0) return dir;
+    if ((marker && (await markerCommitted($, dir))) || dir === top || (await $.fs.exists(`${dir}/.git`))) return start;
+  }
+}
+
+// A rule file as rules_count counts it: a regular file named *.md in any case, not `.md` alone.
+function isRuleFile(entry) {
+  return entry.kind === 'file' && entry.name.length > 3 && entry.name.slice(-3).toLowerCase() === '.md';
+}
+
+// The repo root and its rules directory, but only when it holds a rule file -- rules_present in
 // bootstrap.sh, counting the same way: top-level regular files that are not
 // symlinks (the CLI skips symlinks and cannot read a directory or FIFO as a
 // rule), whose name ends in .md in any case and is more than `.md` (the CLI's
@@ -885,22 +934,23 @@ async function resolveRulesDir($, sessionId, cwd) {
 // the hook re-checks on every Read for the same reason. A listing is in-process
 // and cheap; the repo root underneath it is already cached per session and
 // project root.
-async function governedRulesDir($, sessionId, cwd) {
-  const rulesDir = await resolveRulesDir($, sessionId, cwd);
-  if (!rulesDir) return null;
+async function governedRoot($, sessionId, cwd) {
+  const repoRoot = await resolveRepoRoot($, sessionId, cwd);
+  if (!repoRoot) return null;
+  const rulesDir = (await $.env.get('ACTUAL_RULES_DIR')) || `${repoRoot.replace(/\/+$/, '')}/.actual/rules`;
   let entries;
   try {
     entries = await $.fs.list(rulesDir);
   } catch {
     return null;
   }
-  const files = (entries ?? []).filter((entry) => entry.kind === 'file' && entry.name.length > 3 && entry.name.slice(-3).toLowerCase() === '.md');
+  const files = (entries ?? []).filter(isRuleFile);
   const names = files.map((entry) => entry.name);
   ruleFileListing.set(rulesDir, {
     names,
     signature: files.map((f) => `${f.name}:${f.size}:${f.mtimeMs}`).join('\n'),
   });
-  return names.length ? rulesDir : null;
+  return names.length ? { repoRoot, rulesDir } : null;
 }
 
 // Which keys exist, and the CLI flag each one forwards to. maxSessionChars has
@@ -1276,7 +1326,7 @@ async function announce($, options) {
   // too. Skipping here never costs a brief: the hook runs its own checks.
   if (await optedOut($, options, 'write')) return;
   const cwd = await $.session.cwd();
-  if (!cwd || !(await governedRulesDir($, sessionId, cwd))) return;
+  if (!cwd || !(await governedRoot($, sessionId, cwd))) return;
   // A literal name, so `claude plugin validate` lists exactly this one write.
   await $.env.set('ACTUAL_SKILL_MOD_SESSION', sessionId);
   announced = sessionId;
@@ -1393,9 +1443,9 @@ async function reportCheck($) {
   try {
     const [cwd, sessionId] = await Promise.all([$.session.cwd(), $.session.id()]);
     if (!sessionId) return;
-    const rulesDir = await governedRulesDir($, sessionId, cwd);
-    if (!rulesDir) return;
-    const repoRoot = await resolveRepoRoot($, sessionId, cwd);
+    const governed = await governedRoot($, sessionId, cwd);
+    if (!governed) return;
+    const { rulesDir, repoRoot } = governed;
     const summary = await sessionSummary($, sessionId, rulesDir, repoRoot);
     const last = summary?.lastCheck;
     if (!last || last.turn !== summary.turn || (shownChecks.get(sessionId) ?? 0) >= last.seq) return;
@@ -1439,12 +1489,11 @@ async function refreshCount($, options, onSpawn) {
     if (!sessionId) return;
     // Every hook switched off hides the band too: no CLI call, and a line
     // already shown is cleared, as for a repository with nothing to govern.
-    const rulesDir = (await hooksOff($, options)) ? null : await governedRulesDir($, sessionId, cwd);
+    const governed = (await hooksOff($, options)) ? null : await governedRoot($, sessionId, cwd);
     let text;
-    if (rulesDir) {
-      const repoRoot = await resolveRepoRoot($, sessionId, cwd);
+    if (governed) {
       onSpawn?.();
-      const summary = await sessionSummary($, sessionId, rulesDir, repoRoot);
+      const summary = await sessionSummary($, sessionId, governed.rulesDir, governed.repoRoot);
       if (!summary) return;
       text = summary.line || undefined;
     }
@@ -1494,10 +1543,9 @@ async function overrideContext($, options) {
   if (await hooksOff($, options)) return null;
   const [cwd, sessionId] = await Promise.all([$.session.cwd(), $.session.id()]);
   if (!sessionId) return null;
-  const rulesDir = await governedRulesDir($, sessionId, cwd);
-  if (!rulesDir) return null;
-  const repoRoot = await resolveRepoRoot($, sessionId, cwd);
-  return { sessionId, cwd, repoRoot, rulesDir, env: await cliEnv($) };
+  const governed = await governedRoot($, sessionId, cwd);
+  if (!governed) return null;
+  return { sessionId, cwd, ...governed, env: await cliEnv($) };
 }
 
 // One `check-override --claude-hook` through the mod's own spawn, which the CLI
@@ -1812,8 +1860,9 @@ export function register(on, options = {}) {
       if (!cwd || !sessionId) return result;
       // Before anything is recorded: a repository with no rules has nothing
       // for /rules-brief to list, not even a `not-read-only` row.
-      const rulesDir = await governedRulesDir($, sessionId, cwd);
-      if (!rulesDir) return result;
+      const governed = await governedRoot($, sessionId, cwd);
+      if (!governed) return result;
+      const { rulesDir, repoRoot } = governed;
 
       // The command that moves the shell is usually not one that briefs
       // (`cd x && npm test` is not read-only), and a failed one moves it too,
@@ -1830,7 +1879,6 @@ export function register(on, options = {}) {
           recordOutcome(sessionId, e.tool_use_id, { outcome: 'no-paths' });
           return withContext(result, await debugNote($, 'not briefed', `the ${e.tool} named no file`));
         }
-        const repoRoot = await resolveRepoRoot($, sessionId, cwd);
         const skip = unbriefable(named, { repoRoot, cwd, sessionRoot: await $.session.root(), rulesDir });
         if (skip) {
           recordOutcome(sessionId, e.tool_use_id, { outcome: skip, files: [named] });
@@ -1845,8 +1893,6 @@ export function register(on, options = {}) {
         recordOutcome(sessionId, e.tool_use_id, { outcome: 'not-read-only' });
         return withContext(result, await debugNote($, 'not briefed', 'Claude Code did not mark this command read-only'));
       }
-
-      const repoRoot = await resolveRepoRoot($, sessionId, cwd);
 
       // A Read names its file outright, already absolute. Only the shell
       // needs anything parsed out of it.
