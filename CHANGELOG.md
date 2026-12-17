@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.12] - 2026-12-17
+
 ### Added
 - Codex sessions report their end the way Claude Code sessions do. The plugin's Codex hooks now include `SessionEnd` (Codex 0.166 or later), so a Codex session sends `actual.session.ended`, always with the reason `other`, and signed in, the session's token totals per model, read from its rollout. Codex asks you once to trust the new hook. See [Hooks](https://docs.actual.ai/plugin/hooks)
 
 ### Changed
 - With Actual CLI 0.23.0 or later, when you're signed out, or signed in where your repository isn't in Actual AI, and a new decision looks like one already under `docs/adr/`, your agent shows you the match and asks what to do, and writes the new one only if you say to keep both. Before, it could tell you that keeping both needed a sign-in. Requested by @Tj-Github30 in [#201](https://github.com/actual-software/actual-plugin/issues/201). See [adr-draft](https://docs.actual.ai/plugin/skills/adr-draft)
+- The actual, adr-draft and adr-bootstrap skills describe `actual adr create --all` as Actual CLI 0.20.0 and later run it: each file marked accepted is published at once and renamed to the decision's names, also when your agent runs it, and a file whose scope or publish step failed is sent again on the next run. Before asking whether to run it, the agent now names which of the files are marked accepted and will govern in Actual AI at once. The skills no longer mention `--json`'s `merged` and `waits_for_merge`, which that release removes. See [Send every decision file to Actual AI](https://docs.actual.ai/guides/write-and-draft-decisions#send-every-decision-file-to-actual-ai)
 
 ### Fixed
 - With Actual CLI newer than 0.23.0, when you're signed out, or signed in where your repository isn't in Actual AI, and a decision's scope names a path that matches no file, such as `servcies/**` in a repository with `services/`, your agent shows you the CLI's warning and the command that fixes it, and tells you the checks don't apply the decision until a file matches its scope, before and after it creates the decision. Before, it could pass the warning on and still tell you the checks enforce the decision at once. Reported by @Tj-Github30 in [actual-cli#1154](https://github.com/actual-software/actual-cli/issues/1154) ([#216](https://github.com/actual-software/actual-plugin/issues/216)). See [adr-draft](https://docs.actual.ai/plugin/skills/adr-draft)
