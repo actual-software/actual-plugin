@@ -1081,7 +1081,7 @@ For example, when the current directory is the skill directory:
 bash scripts/diagnose.sh
 ```
 
-This checks all binaries, auth status, environment variables, the plugin's settings, config, and output files in one pass. It is read-only and never modifies anything. The plugin settings section lists the plugin's own `ACTUAL_*` switches from [Environment variables](#environment-variables) (not the ones only the CLI reads) as this shell sees them and what each value does, puts the ones that turn a check off or approve plans first, and names any `ACTUAL_*` variable it doesn't know, without its value. It can't see rows under `/plugin`.
+This checks all binaries, auth status, environment variables, the plugin's settings, config, and output files in one pass. It is read-only and never modifies anything. The plugin settings section lists the plugin's own `ACTUAL_*` switches from [Environment variables](#environment-variables) (not the ones only the CLI reads) as this shell sees them and what each value does, puts the ones that turn a check off or approve plans first. It can't see rows under `/plugin`.
 
 Use inline commands instead when checking a single thing (e.g., just `actual auth`).
 

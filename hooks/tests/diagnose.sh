@@ -100,15 +100,12 @@ diagnose_with ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS=0
 check "a zero briefing budget is called out" "[WARN] ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS=0: characters briefed per session (0 turns briefing off)" "No checks are switched off"
 
 diagnose_with ACTUAL_UNATENDED=on
-check "misspelled switch gets a suggestion" "ACTUAL_UNATENDED isn't a setting this script knows the plugin or the CLI to read. Did you mean ACTUAL_UNATTENDED?" "ACTUAL_UNATTENDED=on turns on"
-check "misspelled switch does nothing" "No checks are switched off in this shell" "turns on:"
+check "an unknown name is not listed" "Plugin Settings" "ACTUAL_UNATENDED"
+check "a misspelled switch does nothing" "No checks are switched off in this shell" "turns on:"
 
 diagnose_with ACTUAL_SECRET_TOKEN=abc123 ACTUAL_RULES_DIR=/srv/private-rules ACTUAL_TOKEN=tok-xyz
-check "unknown name is listed" "[WARN] ACTUAL_SECRET_TOKEN isn't a setting" "abc123"
-check "unknown name gets no far-off suggestion" "ACTUAL_SECRET_TOKEN isn't a setting this script knows the plugin or the CLI to read
-" "SECRET_TOKEN isn't a setting this script knows the plugin or the CLI to read. Did"
+check "an unknown variable's value is not shown" "Plugin Settings" "abc123"
 check "a path value is not shown" "set (not shown)" "/srv/private-rules"
-check "a CLI variable is not unknown" "Plugin Settings" "ACTUAL_TOKEN isn't"
 check "a CLI variable's value is not shown" "Plugin Settings" "tok-xyz"
 
 [ "$failures" -eq 0 ]

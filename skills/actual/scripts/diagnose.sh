@@ -117,20 +117,6 @@ ACTUAL_RULES_BRIEF_MAX_CHARS|count|CLI default|maxChars|-|characters per brief
 ACTUAL_RULES_BRIEF_MIN_SCORE|score|repository default|minScore|-|lowest rule score a brief keeps
 ACTUAL_RULES_DIR|path|.actual/rules|-|-|the rules directory the checks and briefing read'
 
-# Other ACTUAL_* names that aren't unknown: the CLI's own variables, and ones the
-# hooks and the CLI set for themselves or for tests. ACTUAL_TEST_* and
-# ACTUAL_CLI_TEST_* are tests' too.
-KNOWN_OTHER_NAMES=' ACTUAL_CONFIG ACTUAL_CONFIG_DIR ACTUAL_AUTH_URL ACTUAL_API_URL
-ACTUAL_TOKEN ACTUAL_OAUTH_CLIENT_ID ACTUAL_OAUTH_SCOPES ACTUAL_NO_TELEMETRY
-ACTUAL_NO_UPDATE_CHECK ACTUAL_UPDATE_REGISTRY_URL ACTUAL_OTLP_FILE
-ACTUAL_OTLP_LOGS_ENDPOINT ACTUAL_SEMGREP_CORE_PATH ACTUAL_SERVICE_ACCOUNT_ID
-ACTUAL_SERVICE_ACCOUNT_KEY ACTUAL_SERVICE_ACCOUNT_KEY_FILE ACTUAL_SERVICE_ACCOUNT_KID
-ACTUAL_ENFORCEMENT_LOG ACTUAL_TELEMETRY_DEBUG ACTUAL_TELEMETRY_DEBUG_ID
-ACTUAL_PROMPT_RANK ACTUAL_PLAN_CHECK_MAX_ROUNDS ACTUAL_IMPL_CHECK_MAX_ROUNDS
-ACTUAL_HOOK_DEBUG ACTUAL_TURN_START_LOG ACTUAL_CLI_SUBPROCESS ACTUAL_SKILL_MOD_SESSION
-ACTUAL_HOOK_HOST ACTUAL_HOOK_CACHE_DIR ACTUAL_HOOK_PROC_DIR ACTUAL_PLUGIN_VERSION
-ACTUAL_CODEX_PLUGIN ACTUAL_RELEASE_BUILD '
-
 # Whether value $1 is safe to print: on, off, true, false, yes or no in any case,
 # or a short number. Anything else could be a path or a token.
 is_short_setting() {
@@ -173,40 +159,11 @@ switch_effect() {
   esac
 }
 
-# Edit distance between $1 and $2, in EDIT_DISTANCE; 3 or more counts as 3.
-edit_distance() {
-  local a="$1" b="$2" i j cost best step
-  local -a row next
-  if [ $(( ${#a} - ${#b} )) -gt 2 ] || [ $(( ${#b} - ${#a} )) -gt 2 ]; then
-    EDIT_DISTANCE=3
-    return 0
-  fi
-  for ((j = 0; j <= ${#b}; j++)); do row[j]=$j; done
-  for ((i = 1; i <= ${#a}; i++)); do
-    next=("$i")
-    for ((j = 1; j <= ${#b}; j++)); do
-      cost=1
-      if [ "${a:i-1:1}" = "${b:j-1:1}" ]; then cost=0; fi
-      best=$((row[j - 1] + cost))
-      step=$((row[j] + 1))
-      if [ "$step" -lt "$best" ]; then best=$step; fi
-      step=$((next[j - 1] + 1))
-      if [ "$step" -lt "$best" ]; then best=$step; fi
-      next[j]=$best
-    done
-    row=("${next[@]}")
-  done
-  EDIT_DISTANCE=${row[${#b}]}
-  if [ "$EDIT_DISTANCE" -gt 3 ]; then EDIT_DISTANCE=3; fi
-}
-
 section "Plugin Settings"
 
-switch_names=" "
 switched_off=0
 printf "  Checks switched off in this shell:\n"
 while IFS='|' read -r name accepts default row flag what; do
-  switch_names="$switch_names$name "
   value="${!name:-}"
   if [ "$flag" != "-" ] && [ "$value" = "$flag" ]; then
     case "$flag" in
@@ -243,31 +200,6 @@ while IFS='|' read -r name accepts default row flag what; do
 done <<< "$PLUGIN_SWITCHES"
 info "A /plugin row is set in Claude Code and isn't visible to this script."
 info "A variable set in this shell wins over its row; Codex has no rows."
-
-# Names only: ${!ACTUAL_@} expands to the names of the ACTUAL_* variables, which
-# in this script are the ones it inherited. A value could be a token, so it is
-# never read here.
-unknown=0
-for name in ${!ACTUAL_@}; do
-  case "$name" in ACTUAL_TEST_*|ACTUAL_CLI_TEST_*) continue ;; esac
-  case "$switch_names$KNOWN_OTHER_NAMES" in *[[:space:]]"$name"[[:space:]]*) continue ;; esac
-  if [ "$unknown" -eq 0 ]; then printf "\n  Unknown ACTUAL_ names in this shell:\n"; fi
-  unknown=$((unknown + 1))
-  suggestion=""
-  closest=3
-  for known in $switch_names $KNOWN_OTHER_NAMES; do
-    edit_distance "$name" "$known"
-    if [ "$EDIT_DISTANCE" -lt "$closest" ]; then
-      closest=$EDIT_DISTANCE
-      suggestion=$known
-    fi
-  done
-  if [ -n "$suggestion" ]; then
-    warn "$name isn't a setting this script knows the plugin or the CLI to read. Did you mean $suggestion?"
-  else
-    warn "$name isn't a setting this script knows the plugin or the CLI to read"
-  fi
-done
 
 # --- Section 6: Configuration ---
 
