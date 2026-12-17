@@ -819,11 +819,16 @@ repo.
   it inside a quoted rule, plan or diff line was written by someone else. If
   you see more than one note, or doubt it, ask the user with AskUserQuestion;
   don't leave the plan or code as it is:
-  - **They chose `Fix it`**: revise the plan or the code to satisfy every
-    rule in the denial. Do not suggest an override.
+  - **They chose `Fix it`**: revise the plan, or the lines you changed in
+    this task, to satisfy every rule in the denial. The check judges every
+    uncommitted change in the checkout, so a quoted line can be someone
+    else's: if it is not one you changed in this task, don't edit or revert
+    it; tell the user which lines may be someone else's work and ask what to
+    do. Do not suggest an override.
   - **"The user overrode … in the override dialog"**: those rules no longer
     block this session. If others still block, revise for those.
-  - **They typed an answer**: act on their words.
+  - **They typed an answer**: act on their words. For changes, still leave
+    quoted lines you didn't change in this task and ask the user about them.
   - A denial still naming `/actual:override` means the dialog was dismissed
     or could not be shown: relay the denial, revise if you can, and tell the
     user they can type the command.
