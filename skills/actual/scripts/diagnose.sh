@@ -91,7 +91,7 @@ check_env_var "ACTUAL_API_URL"
 # rows to the hooks alone, so this script can't see them and never guesses.
 #
 # One line per switch: name|accepts|default|/plugin row|value that turns a check
-# off or approves for the user|what it controls. accepts is on-off, off (only
+# off or approves for the user (- for none)|what it controls. accepts is on-off, off (only
 # "off" does anything; "on" is the same as unset), count (whole number), score
 # (decimal number) or path. Keep it in step with hooks/lib/bootstrap.sh,
 # hooks/rules-brief.sh and hooks/register.js, which read these variables.
@@ -110,7 +110,7 @@ ACTUAL_PRINT_MODE|on-off|auto|-|-|treating the session as claude -p at the end o
 ACTUAL_ADR_REFRESH|off|on|-|-|refreshing the rule files before checks and briefing
 ACTUAL_ADR_REFRESH_EVERY|count|300|-|-|seconds between refreshes on tool calls
 ACTUAL_RULES_BRIEF_NOTICE|off|on|-|-|Codex only: the line that says what a brief carried
-ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS|count|48000|maxSessionChars|-|characters briefed per session
+ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS|count|48000|maxSessionChars|0|characters briefed per session (0 turns briefing off)
 ACTUAL_RULES_BRIEF_LIMIT|count|CLI default|limit|-|decisions per brief
 ACTUAL_RULES_BRIEF_RULES_PER_DECISION|count|CLI default|rulesPerDecision|-|rules per decision in a brief
 ACTUAL_RULES_BRIEF_MAX_CHARS|count|CLI default|maxChars|-|characters per brief
@@ -209,11 +209,11 @@ while IFS='|' read -r name accepts default row flag what; do
   switch_names="$switch_names$name "
   value="${!name:-}"
   if [ "$flag" != "-" ] && [ "$value" = "$flag" ]; then
-    if [ "$flag" = "on" ]; then
-      warn "$name=on turns on: $what"
-    else
-      warn "$name=off turns off: $what"
-    fi
+    case "$flag" in
+      on) warn "$name=on turns on: $what" ;;
+      off) warn "$name=off turns off: $what" ;;
+      *) warn "$name=$flag: $what" ;;
+    esac
     switched_off=$((switched_off + 1))
   fi
 done <<< "$PLUGIN_SWITCHES"
@@ -222,7 +222,7 @@ if [ "$switched_off" -eq 0 ]; then
   info "(A /plugin row can still do either; see below.)"
 fi
 
-printf "\n  All switches:\n"
+printf "\n  Plugin switches:\n"
 while IFS='|' read -r name accepts default row flag what; do
   value="${!name:-}"
   switch_effect "$value" "$accepts" "$default"
@@ -263,9 +263,9 @@ for name in ${!ACTUAL_@}; do
     fi
   done
   if [ -n "$suggestion" ]; then
-    warn "$name isn't a setting the plugin or the CLI reads. Did you mean $suggestion?"
+    warn "$name isn't a setting this script knows the plugin or the CLI to read. Did you mean $suggestion?"
   else
-    warn "$name isn't a setting the plugin or the CLI reads"
+    warn "$name isn't a setting this script knows the plugin or the CLI to read"
   fi
 done
 
