@@ -13,7 +13,9 @@
 #
 # The CLI's ADR refresh runs next, as in every hook but session-end.sh
 # (lib/bootstrap.sh, adr_refresh_step), and this hook hands the agent its news,
-# any news the other hooks kept, and the problems a person can act on. Past
+# any news the other hooks kept, and the problems a person can act on. On
+# startup and resume it also hands over what the CLI found when it last checked
+# a plugin update against the release Actual signed (plugin_update_notice). Past
 # that it is silent in a repository without rules, apart from one offer at a
 # pause where docs/adr/ holds decisions that no rule file carries yet
 # (docs_adr_without_rules_notice).
@@ -50,10 +52,11 @@ if hooks_off; then
   exit 0
 fi
 
+host=claude
+is_codex_host && host=codex
+
 # Before the refresh and the version check below, so both see the updated CLI.
 if have_actual && is_session_startup "$envelope"; then
-  host=claude
-  is_codex_host && host=codex
   # A CLI too old for this plugin upgrades now rather than when its day-old
   # registry answer runs out; the version is read again below.
   forget_update_check_if_too_old
@@ -65,12 +68,20 @@ fi
 # session, as the version is read afresh below.
 adr_refresh_step turn recheck
 
+# Only where the hook goes on to hand the agent its context: the CLI records
+# a note as told once it prints it.
+plugin_notice=""
+notice_due() {
+  session_source_is "$envelope" startup || session_source_is "$envelope" resume
+}
+
 dir=$(rules_dir)
 count=$(rules_count "$dir")
 shown=""
 
 if [ "$count" -eq 0 ]; then
-  news=$(adr_refresh_news problems)
+  notice_due && plugin_notice=$(plugin_update_notice "$host")
+  news=$(join_escaped "$(adr_refresh_news problems)" "$plugin_notice")
   notice=""
   if [ -n "$ADR_REFRESH_ROOT" ]; then
     files=$(docs_adr_decision_files "$ADR_REFRESH_ROOT")
@@ -93,6 +104,7 @@ if block=$(cli_block_message "$dir" refresh); then
   emit_version_block SessionStart "${block} ${ASK_AGENT_ADVICE}"
   exit 0
 fi
+notice_due && plugin_notice=$(plugin_update_notice "$host")
 
 # A compact or clear empties the context the briefs lived in, so the CLI forgets
 # what it briefed this session and starts the session's budget over; the mod
@@ -138,4 +150,4 @@ else
   fi
   msg="${lead}: ${count} rule file(s) in ${dir} will be checked against ${checked}. Set ACTUAL_HOOKS=off to disable."
 fi
-emit_sessionstart_context "$msg" "$(adr_refresh_news problems)" "${shown:-}"
+emit_sessionstart_context "$msg" "$(join_escaped "$(adr_refresh_news problems)" "$plugin_notice")" "${shown:-}"

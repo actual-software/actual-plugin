@@ -614,6 +614,52 @@ for host in claude codex; do
   [ -s "${WORK}/gate-cap.update" ] && pass "${host} startup without rules runs the update too" \
     || fail "${host} startup without rules ran no update"
 done
+# The plugin check: as a session starts or resumes, in every repository, the
+# agent gets what `actual plugin notice` prints; nothing on compact, and
+# nothing extra when it prints nothing.
+PLUGIN_NOTE="Actual turned its plugin off in Codex because 3.7.12 didn't match the release Actual published."
+for host in claude codex; do
+  fixture=sessionstart-startup.json
+  [ "$host" = codex ] && fixture=codex-sessionstart-startup.json
+  for repo in "$REPO_WITH_RULES" "$REPO_NO_RULES"; do
+    for source in startup resume; do
+      sed "s/\"startup\"/\"${source}\"/" "${RESOLVED}/${fixture}" > "${RESOLVED}/plugin-notice-${host}.json"
+      rm -f "${WORK}/gate-calls"
+      gate_run "$host" preflight.sh "plugin-notice-${host}.json" "$repo" ACTUAL_TEST_PLUGIN_NOTICE="$PLUGIN_NOTE" ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
+      ctx=$(jq -r '.hookSpecificOutput.additionalContext // ""' "${WORK}/out" 2>/dev/null)
+      grep -qx "plugin notice --agent ${host}" "${WORK}/gate-calls" && [ "${ctx%"$PLUGIN_NOTE"*}" != "$ctx" ] \
+        && pass "${host} ${source} in $(basename "$repo") hands the agent the plugin check's notice" \
+        || fail "${host} ${source} plugin notice in $(basename "$repo")" "ctx=[$ctx] calls=$(tr '\n' ';' < "${WORK}/gate-calls")"
+    done
+  done
+  sed 's/"startup"/"compact"/' "${RESOLVED}/${fixture}" > "${RESOLVED}/plugin-notice-${host}.json"
+  rm -f "${WORK}/gate-calls"
+  gate_run "$host" preflight.sh "plugin-notice-${host}.json" "$REPO_WITH_RULES" ACTUAL_TEST_PLUGIN_NOTICE="$PLUGIN_NOTE" ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
+  ! grep -q "^plugin notice" "${WORK}/gate-calls" && ! grep -qF "$PLUGIN_NOTE" "${WORK}/out" \
+    && pass "${host} compact asks for no plugin notice" \
+    || fail "${host} compact asked for the plugin notice" "$(cat "${WORK}/out")"
+  # Nothing to say: a repository without rules stays silent.
+  gate_run "$host" preflight.sh "$fixture" "$REPO_NO_RULES" >/dev/null
+  [ "$(gate_shape)" = none ] && pass "${host} startup without rules and without a plugin notice stays silent" \
+    || fail "${host} startup without rules said something" "$(cat "${WORK}/out")"
+  # A CLI before 0.24.0 has no `plugin notice`: still silent, nothing from stderr.
+  gate_run "$host" preflight.sh "$fixture" "$REPO_NO_RULES" ACTUAL_TEST_PLUGIN_NOTICE_MISSING=1 >/dev/null
+  [ "$(gate_shape)" = none ] && pass "${host} startup with a CLI that has no 'plugin notice' stays silent" \
+    || fail "${host} a CLI without 'plugin notice' changed the output" "$(cat "${WORK}/out")"
+  # The notice follows the refresh's news, after a blank line.
+  gate_run "$host" preflight.sh "$fixture" "$REPO_NO_RULES" ACTUAL_TEST_REFRESH=news ACTUAL_TEST_PLUGIN_NOTICE="$PLUGIN_NOTE" >/dev/null
+  ctx=$(jq -r '.hookSpecificOutput.additionalContext // ""' "${WORK}/out" 2>/dev/null)
+  case "$ctx" in
+    *"user in your next reply"*$'\n\n'"$PLUGIN_NOTE") pass "${host} startup hands the agent the refresh's news, then the plugin notice" ;;
+    *) fail "${host} news and plugin notice together" "ctx=[$ctx]" ;;
+  esac
+  # A CLI the hook blocks is never asked, so the CLI keeps the note for later.
+  rm -f "${WORK}/gate-calls"
+  gate_run "$host" preflight.sh "$fixture" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=cannot-run ACTUAL_TEST_PLUGIN_NOTICE="$PLUGIN_NOTE" ACTUAL_TEST_CALLS="${WORK}/gate-calls" >/dev/null
+  ! grep -q "^plugin notice" "${WORK}/gate-calls" && ! grep -qF "$PLUGIN_NOTE" "${WORK}/out" \
+    && pass "${host} startup with a blocked CLI asks for no plugin notice" \
+    || fail "${host} a blocked CLI was asked for the plugin notice" "$(tr '\n' ';' < "${WORK}/gate-calls")"
+done
 
 # The version check sees the CLI the update installed: a CLI below the minimum
 # that the update replaces does not block the session.

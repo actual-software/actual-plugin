@@ -173,6 +173,19 @@ if [ "${1:-}" = "update" ]; then
   exit 0
 fi
 
+# `actual plugin notice --agent <host>` prints ACTUAL_TEST_PLUGIN_NOTICE, as the
+# CLI prints what its last plugin check found; nothing when it is unset. With
+# ACTUAL_TEST_PLUGIN_NOTICE_MISSING=1 it is a CLI before 0.24.0, which has no
+# such command: clap's error on stderr, exit 2.
+if [ "${1:-} ${2:-}" = "plugin notice" ]; then
+  if [ -n "${ACTUAL_TEST_PLUGIN_NOTICE_MISSING:-}" ]; then
+    echo "error: unrecognized subcommand 'notice'" >&2
+    exit 2
+  fi
+  [ -n "${ACTUAL_TEST_PLUGIN_NOTICE:-}" ] && printf '%s\n' "$ACTUAL_TEST_PLUGIN_NOTICE"
+  exit 0
+fi
+
 if [ -n "${ACTUAL_TEST_REFUSE:-}" ]; then
   case "${1:-}" in
     --version|version|help|self-update) ;;

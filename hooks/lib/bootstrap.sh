@@ -340,8 +340,37 @@ CLI_CALL_TIMEOUT=2
 
 # Seconds preflight.sh waits for `actual update --auto` as a session starts.
 # The CLI keeps to a 20-second budget of its own; the rest of the hook (the
-# refresh, the version check) must still fit in its 30-second timeout.
+# refresh, the version checks, the plugin notice) must still fit in its
+# 30-second timeout.
 UPDATE_CALL_TIMEOUT=22
+
+# How long `actual plugin notice` may take: it only reads a file the CLI wrote,
+# which takes under 0.05 s even through npm's launcher.
+NOTICE_CALL_TIMEOUT=1
+
+# What the CLI found when it last checked a plugin update against the release
+# Actual signed (`actual plugin notice`), JSON-string-escaped for the agent, or
+# nothing: when every check passed, and from a CLI without the command, whose
+# refusal goes to stderr. The CLI prints fixed text only, naming the outcome,
+# the version and the agent. A Claude Code session also hears when Actual
+# turned the plugin off in Codex, which has no Actual hooks left to say so.
+# $1 is the agent: claude or codex.
+plugin_update_notice() {
+  local text
+  have_actual || return 0
+  text=$(run_actual_within "$NOTICE_CALL_TIMEOUT" /dev/null plugin notice --agent "$1") || return 0
+  json_escape "$text"
+}
+
+# $1 and $2, each already JSON-string-escaped and either one empty, joined by
+# a blank line.
+join_escaped() {
+  if [ -n "$1" ] && [ -n "$2" ]; then
+    printf '%s\\n\\n%s' "$1" "$2"
+  else
+    printf '%s%s' "$1" "$2"
+  fi
+}
 
 # The exit status actual-cli uses for a version refusal: this CLI is below the
 # supported minimum, or the plugin that called it is. Only this status is a
@@ -1499,12 +1528,7 @@ emit_pretooluse_notice() {
 # empty. $3, when given, is a line shown to the user (`systemMessage`).
 emit_sessionstart_context() {
   local text more="${2:-}" shown="${3:-}"
-  text=$(json_escape "$1")
-  if [ -n "$text" ] && [ -n "$more" ]; then
-    text="${text}\\n\\n${more}"
-  else
-    text="${text}${more}"
-  fi
+  text=$(join_escaped "$(json_escape "$1")" "$more")
   if [ -n "$shown" ]; then
     printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"},"systemMessage":"%s"}\n' "$text" "$(json_escape "$shown")"
   else
