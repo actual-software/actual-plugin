@@ -559,6 +559,8 @@ place that distinction is applied.
 
 ### Environment variables
 
+Each on/off switch the plugin reads matches only the exact values listed below, in lower case, and any other value counts as unset; when a switch is set to a value the plugin ignores, `preflight.sh` warns you and the agent once per session which variable and value were ignored and what state stayed in effect. `on` for a switch that only takes `off` counts as unset with no warning.
+
 | Variable | Effect |
 |----------|--------|
 | `ACTUAL_HOOKS=off` (or its old name, `ACTUAL_PLAN_GATE=off`) | Disable all of this plugin's governance hooks (`plan-gate.sh`, `plan-approval.sh`, `impl-gate.sh`, `report-use-allow.sh`, `turn-start.sh`, `rules-brief.sh`, `session-end.sh`, `session-summary.sh` and `preflight.sh`), including the version blocks and the session-start update, and with them the ADR refresh step. The `allHooks` row under `/plugin` does the same; `ACTUAL_HOOKS=on` forces them on over the row. The mod's session-summary band is hidden too |
@@ -596,10 +598,10 @@ and `ACTUAL_RULES_BRIEF_WRITES` (`briefWrites`); the briefing limits
 `ACTUAL_OVERRIDE_DIALOG` (`overrideDialog`), `ACTUAL_UNATTENDED` (`unattended`)
 and `ACTUAL_HOOK_DEBUG` (`debug`). The other variables have none. The mod
 reads every row but `planCheck` and `implCheck`, whose checks only the hooks
-run. The hooks read the five switch rows and `unattended`, from the
+run. The hooks read the five switch rows, `unattended`, and `overrideDialog` (for ignored-switch warnings), from the
 `CLAUDE_PLUGIN_OPTION_<KEY>` variables Claude Code exports to every hook once a
 row has a value (`ALLHOOKS`, `PLANCHECK`, `IMPLCHECK`, `BRIEFREADS`,
-`BRIEFWRITES`, `UNATTENDED`). An environment variable wins over its
+`BRIEFWRITES`, `UNATTENDED`, `OVERRIDEDIALOG`). An environment variable wins over its
 row: the row is the durable preference, the variable is the override for one
 session. The exception is `debug`, which is ORed with `ACTUAL_HOOK_DEBUG`
 rather than overridden by it.

@@ -81,9 +81,11 @@ HOOK_ENV_UNSET=(
   -u ACTUAL_HOOKS -u ACTUAL_PLAN_GATE -u ACTUAL_PLAN_CHECK -u ACTUAL_IMPL_CHECK
   -u ACTUAL_RULES_BRIEF -u ACTUAL_RULES_BRIEF_READS -u ACTUAL_RULES_BRIEF_WRITES -u ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS
   -u ACTUAL_RULES_DIR -u ACTUAL_CLI_SUBPROCESS -u ACTUAL_SKILL_MOD_SESSION -u ACTUAL_PROMPT_RANK -u ACTUAL_UNATTENDED
-  -u ACTUAL_PRINT_MODE -u ACTUAL_HOOK_PROC_DIR -u NO_COLOR -u CLICOLOR_FORCE
+  -u ACTUAL_PRINT_MODE -u ACTUAL_OVERRIDE_DIALOG -u ACTUAL_ADR_REFRESH -u ACTUAL_GATE_RANK
+  -u ACTUAL_CODEX_PICKER -u ACTUAL_RULES_BRIEF_NOTICE -u ACTUAL_HOOK_PROC_DIR -u NO_COLOR -u CLICOLOR_FORCE
   -u CLAUDE_PLUGIN_OPTION_ALLHOOKS -u CLAUDE_PLUGIN_OPTION_PLANCHECK -u CLAUDE_PLUGIN_OPTION_IMPLCHECK
   -u CLAUDE_PLUGIN_OPTION_BRIEFREADS -u CLAUDE_PLUGIN_OPTION_BRIEFWRITES -u CLAUDE_PLUGIN_OPTION_UNATTENDED
+  -u CLAUDE_PLUGIN_OPTION_OVERRIDEDIALOG
 )
 
 # Run a hook the way Claude Code does in an ordinary session: from inside the
@@ -119,10 +121,12 @@ run_hook_no_cli() {
   shift 3
   local status workdir="$PWD"
   [ -d "$project_dir" ] && workdir="$project_dir"
+  [ -n "${KEEP_CACHE:-}" ] || rm -rf "${WORK}/cache"
   ( cd "$workdir" || exit 1
     env "${HOOK_ENV_UNSET[@]}" \
         PATH="${WORK}/empty-bin:/usr/bin:/bin" \
         CLAUDE_PROJECT_DIR="$project_dir" \
+        ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" \
         "$@" \
         bash "$script" < "$payload" > "${WORK}/out" 2> "${WORK}/err" )
   status=$?
@@ -4566,6 +4570,227 @@ if [ "$st" = 0 ] && [ "$(out_keys)" = hookSpecificOutput ] && printf '%s' "$ctx"
   pass "Codex docs/adr/ notice: the upgrade offer names no Claude Code tool"
 else
   fail "Codex docs/adr/ notice names a Claude Code tool" "status=$st ctx=$ctx"
+fi
+
+echo
+echo "=== Ignored ACTUAL_ switch warnings (#218) ==="
+# Exact-match on/off switch: ACTUAL_UNATTENDED=ON warns once in both systemMessage and additionalContext.
+st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow ACTUAL_UNATTENDED=ON)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+sw_ctx=$(session_context)
+if [ "$st" = "0" ] && printf '%s' "$sw_msg" | grep -qF 'ACTUAL_UNATTENDED=ON' \
+   && printf '%s' "$sw_msg" | grep -qF 'unattended mode stayed off' \
+   && printf '%s' "$sw_ctx" | grep -qF 'ACTUAL_UNATTENDED=ON' \
+   && printf '%s' "$sw_ctx" | grep -qF 'unattended mode stayed off'; then
+  pass "ACTUAL_UNATTENDED=ON: SessionStart warns user and agent with variable, value and fallback off"
+else
+  fail "ACTUAL_UNATTENDED=ON did not warn user and agent" "status=$st msg=[$sw_msg] ctx=[$sw_ctx] out=$(cat "${WORK}/out")"
+fi
+
+# When the /plugin row holds the switch on, the warning reports that it stayed on.
+st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow ACTUAL_UNATTENDED=true CLAUDE_PLUGIN_OPTION_UNATTENDED=true)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+if [ "$st" = "0" ] && printf '%s' "$sw_msg" | grep -qF 'ACTUAL_UNATTENDED=true' \
+   && printf '%s' "$sw_msg" | grep -qF 'unattended mode stayed on'; then
+  pass "ACTUAL_UNATTENDED=true over /plugin row true: warns unattended mode stayed on"
+else
+  fail "ACTUAL_UNATTENDED=true over row true did not report stayed on" "status=$st msg=[$sw_msg]"
+fi
+
+# Once per session: a later SessionStart (compact/resume) with the same session_id does not warn again;
+# a different session_id does.
+rm -rf "${WORK}/cache"
+KEEP_CACHE=1 run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow ACTUAL_UNATTENDED=ON >/dev/null
+sw_first=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+KEEP_CACHE=1 run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow ACTUAL_UNATTENDED=ON >/dev/null
+sw_second=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+sw_second_ctx=$(session_context)
+jq '.session_id = "other-switch-warn-sess"' "${RESOLVED}/sessionstart-startup.json" > "${WORK}/ss-other.json"
+KEEP_CACHE=1 run_hook "${HOOKS_DIR}/preflight.sh" "${WORK}/ss-other.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow ACTUAL_UNATTENDED=ON >/dev/null
+sw_other=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+if printf '%s' "$sw_first" | grep -qF 'ACTUAL_UNATTENDED=ON' \
+   && [ -z "$sw_second" ] \
+   && ! printf '%s' "$sw_second_ctx" | grep -qF 'ACTUAL_UNATTENDED=ON' \
+   && printf '%s' "$sw_other" | grep -qF 'ACTUAL_UNATTENDED=ON'; then
+  pass "ignored switch warning fires once per session_id and repeats in a new session"
+else
+  fail "ignored switch warning dedup failed" "first=[$sw_first] second=[$sw_second] second_ctx=[$sw_second_ctx] other=[$sw_other]"
+fi
+
+# Marker timing: the once-per-session marker is written only right before emitting,
+# AFTER actual update --auto and adr refresh run, so an early timeout never eats it.
+mkdir -p "${WORK}/probe-bin"
+cat > "${WORK}/probe-bin/actual" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "update" ]; then
+  if ls "${WORK}/cache"/switch-warn-* >/dev/null 2>&1; then
+    echo "early" > "${WORK}/marker-during-update"
+  else
+    echo "clean" > "${WORK}/marker-during-update"
+  fi
+fi
+exec "${TESTS_DIR}/bin/actual" "\$@"
+EOF
+chmod +x "${WORK}/probe-bin/actual"
+rm -rf "${WORK}/cache" "${WORK}/marker-during-update"
+( cd "$REPO_WITH_RULES" || exit 1
+  env "${HOOK_ENV_UNSET[@]}" \
+    PATH="${WORK}/probe-bin:${TESTS_DIR}/bin:${PATH}" \
+    CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" \
+    ACTUAL_HOOK_CACHE_DIR="${WORK}/cache" \
+    ACTUAL_ADR_REFRESH_EVERY=0 \
+    ACTUAL_TEST_MODE=allow \
+    ACTUAL_UNATTENDED=ON \
+    bash "${HOOKS_DIR}/preflight.sh" < "${RESOLVED}/sessionstart-startup.json" > "${WORK}/out" 2> "${WORK}/err" )
+st=$?
+if [ "$st" = "0" ] && [ "$(cat "${WORK}/marker-during-update" 2>/dev/null)" = "clean" ] \
+   && ls "${WORK}/cache"/switch-warn-* >/dev/null 2>&1; then
+  pass "switch-warning marker is written only after update/refresh, right before emit"
+else
+  fail "switch-warning marker written too early or missing after emit" \
+    "status=$st probe=$(cat "${WORK}/marker-during-update" 2>/dev/null) cache=$(ls "${WORK}/cache" 2>/dev/null)"
+fi
+
+# Off-only and on/off switches: unrecognized values warn with expected values.
+for sw_case in \
+  "ACTUAL_GATE_RANK=OFF|gate ranking stayed on" \
+  "ACTUAL_ADR_REFRESH=false|ADR refresh stayed on" \
+  "ACTUAL_RULES_BRIEF=0|rule briefing stayed on" \
+  "ACTUAL_PLAN_GATE=OFF|hooks stayed on" \
+  "ACTUAL_HOOKS=OFF|hooks stayed on" \
+  "ACTUAL_PRINT_MODE=TRUE|print mode stayed off" \
+  "ACTUAL_OVERRIDE_DIALOG=NO|override dialog stayed on"; do
+  sw_env=${sw_case%%|*}
+  sw_want=${sw_case#*|}
+  st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow "$sw_env")
+  sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+  if [ "$st" = "0" ] && printf '%s' "$sw_msg" | grep -qF "$sw_env" && printf '%s' "$sw_msg" | grep -qF "$sw_want"; then
+    pass "${sw_env}: warns (${sw_want})"
+  else
+    fail "${sw_env}: missing expected warning (${sw_want})" "status=$st msg=[$sw_msg]"
+  fi
+done
+
+# ACTUAL_HOOKS=ON and ACTUAL_PLAN_GATE=OFF over /plugin allHooks=false: hooks stay off and user+agent are warned once.
+for sw_case in "ACTUAL_HOOKS=ON" "ACTUAL_PLAN_GATE=OFF"; do
+  st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow "$sw_case" CLAUDE_PLUGIN_OPTION_ALLHOOKS=false)
+  sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+  sw_ctx=$(session_context)
+  if [ "$st" = "0" ] && printf '%s' "$sw_msg" | grep -qF "$sw_case" \
+     && printf '%s' "$sw_msg" | grep -qF 'hooks stayed off' \
+     && printf '%s' "$sw_ctx" | grep -qF "$sw_case"; then
+    pass "${sw_case} over /plugin allHooks=false: warns user and agent that hooks stayed off"
+  else
+    fail "${sw_case} over allHooks=false did not warn" "status=$st msg=[$sw_msg] ctx=[$sw_ctx] out=$(cat "${WORK}/out")"
+  fi
+done
+
+# Compound states: briefing off keeps brief-notice/reads off; unattended turns print mode on; overrideDialog row off.
+st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow \
+  ACTUAL_RULES_BRIEF=off ACTUAL_RULES_BRIEF_READS=ON ACTUAL_RULES_BRIEF_NOTICE=OFF)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+if [ "$st" = "0" ] && printf '%s' "$sw_msg" | grep -qF 'read briefing stayed off' \
+   && printf '%s' "$sw_msg" | grep -qF 'Codex brief notice stayed off'; then
+  pass "ACTUAL_RULES_BRIEF=off with invalid read/notice switches reports both stayed off"
+else
+  fail "brief-off compound switch state wrong" "status=$st msg=[$sw_msg]"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow \
+  ACTUAL_UNATTENDED=on ACTUAL_PRINT_MODE=TRUE)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+if [ "$st" = "0" ] && printf '%s' "$sw_msg" | grep -qF 'ACTUAL_PRINT_MODE=TRUE' \
+   && printf '%s' "$sw_msg" | grep -qF 'print mode stayed on'; then
+  pass "ACTUAL_PRINT_MODE=TRUE under ACTUAL_UNATTENDED=on reports print mode stayed on"
+else
+  fail "print mode under unattended did not report stayed on" "status=$st msg=[$sw_msg]"
+fi
+
+st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow \
+  ACTUAL_OVERRIDE_DIALOG=ON CLAUDE_PLUGIN_OPTION_OVERRIDEDIALOG=false)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+if [ "$st" = "0" ] && printf '%s' "$sw_msg" | grep -qF 'override dialog stayed off'; then
+  pass "ACTUAL_OVERRIDE_DIALOG=ON over /plugin overrideDialog=false reports stayed off"
+else
+  fail "override dialog over row false did not report stayed off" "status=$st msg=[$sw_msg]"
+fi
+
+# Special characters (quotes, backslashes, newlines, ANSI ESC) in ignored values still emit valid JSON.
+sw_bad=$'bad"\\val\n\033[31mred'
+st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow "ACTUAL_UNATTENDED=${sw_bad}")
+if [ "$st" = "0" ] && jq -e '.systemMessage | contains("ACTUAL_UNATTENDED=")' < "${WORK}/out" >/dev/null 2>&1 \
+   && jq -e '.hookSpecificOutput.additionalContext | contains("ACTUAL_UNATTENDED=")' < "${WORK}/out" >/dev/null 2>&1; then
+  pass "control chars, quotes and newlines in ignored switch value still emit valid JSON"
+else
+  fail "special chars in ignored switch value broke JSON output" "status=$st out=$(cat "${WORK}/out")"
+fi
+
+# Missing CLI block + invalid switch: both version block and switch warning appear in systemMessage,
+# and additionalContext carries the switch warning for the agent.
+st=$(run_hook_no_cli "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_UNATTENDED=ON)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+sw_ctx=$(session_context)
+if [ "$st" = "0" ] && printf '%s' "$sw_msg" | grep -qF 'ACTUAL_HOOKS=off' \
+   && printf '%s' "$sw_msg" | grep -qF 'ACTUAL_UNATTENDED=ON' \
+   && printf '%s' "$sw_ctx" | grep -qF 'ACTUAL_UNATTENDED=ON'; then
+  pass "SessionStart missing CLI + ACTUAL_UNATTENDED=ON shows version block and warns user and agent"
+else
+  fail "SessionStart missing CLI lost switch warning" "status=$st msg=[$sw_msg] ctx=[$sw_ctx]"
+fi
+
+# Repo without rules: ACTUAL_UNATTENDED=ON still warns user and agent once (unattended approves in any repo).
+st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_NO_RULES" ACTUAL_TEST_MODE=allow ACTUAL_UNATTENDED=ON)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+sw_ctx=$(session_context)
+if [ "$st" = "0" ] && [ "$(out_keys)" = "hookSpecificOutput,systemMessage" ] \
+   && printf '%s' "$sw_msg" | grep -qF 'ACTUAL_UNATTENDED=ON' \
+   && printf '%s' "$sw_ctx" | grep -qF 'ACTUAL_UNATTENDED=ON'; then
+  pass "repo without rules + ACTUAL_UNATTENDED=ON: warns user and agent"
+else
+  fail "repo without rules + ACTUAL_UNATTENDED=ON failed" "status=$st out=$(cat "${WORK}/out")"
+fi
+
+# Valid accepted values across all 14 switches (including "on" for off-only switches) emit no warning note.
+st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow \
+  ACTUAL_UNATTENDED=off ACTUAL_HOOKS=on ACTUAL_PLAN_CHECK=on ACTUAL_IMPL_CHECK=on \
+  ACTUAL_RULES_BRIEF_READS=on ACTUAL_RULES_BRIEF_WRITES=on ACTUAL_PRINT_MODE=off \
+  ACTUAL_OVERRIDE_DIALOG=on ACTUAL_RULES_BRIEF=on ACTUAL_ADR_REFRESH=on \
+  ACTUAL_GATE_RANK=on ACTUAL_CODEX_PICKER=on ACTUAL_RULES_BRIEF_NOTICE=on ACTUAL_PLAN_GATE=on)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+sw_ctx=$(session_context)
+if [ "$st" = "0" ] && [ -z "$sw_msg" ] && ! printf '%s' "$sw_ctx" | grep -qF 'Actual AI ignored'; then
+  pass "valid accepted values (including on for off-only switches) emit no warning"
+else
+  fail "valid switch values unexpectedly warned" "status=$st msg=[$sw_msg] ctx=[$sw_ctx]"
+fi
+
+# Explicit ACTUAL_HOOKS=off / ACTUAL_PLAN_GATE=off and ACTUAL_CLI_SUBPROCESS=1 stay silent.
+for sw_silent in "ACTUAL_CLI_SUBPROCESS=1 ACTUAL_UNATTENDED=ON" "ACTUAL_HOOKS=off ACTUAL_UNATTENDED=ON" "ACTUAL_PLAN_GATE=off ACTUAL_HOOKS=ON"; do
+  # shellcheck disable=SC2086 # one env assignment per word
+  st=$(run_hook "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow $sw_silent)
+  if silent "$st"; then
+    pass "${sw_silent}: stays silent"
+  else
+    fail "${sw_silent}: leaked switch warning" "status=$st out=$(cat "${WORK}/out")"
+  fi
+done
+
+# Codex host: invalid Codex switch appends cleanly to the Codex startup systemMessage and additionalContext,
+# and inherited CLAUDE_PLUGIN_OPTION_OVERRIDEDIALOG=false does not affect Codex's reported state.
+st=$(run_codex "${HOOKS_DIR}/preflight.sh" "${RESOLVED}/codex-sessionstart-startup.json" "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow \
+  ACTUAL_CODEX_PICKER=FALSE ACTUAL_OVERRIDE_DIALOG=ON CLAUDE_PLUGIN_OPTION_OVERRIDEDIALOG=false)
+sw_msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+sw_ctx=$(session_context)
+if [ "$st" = "0" ] && [ "$(out_keys)" = "hookSpecificOutput,systemMessage" ] \
+   && [ "$(hso_keys)" = "additionalContext,hookEventName" ] \
+   && printf '%s' "$sw_msg" | grep -qF 'Actual AI checks this repository' \
+   && printf '%s' "$sw_msg" | grep -qF 'ACTUAL_CODEX_PICKER=FALSE' \
+   && printf '%s' "$sw_msg" | grep -qF 'Codex picker stayed on' \
+   && printf '%s' "$sw_msg" | grep -qF 'override dialog stayed on' \
+   && printf '%s' "$sw_ctx" | grep -qF 'ACTUAL_CODEX_PICKER=FALSE'; then
+  pass "Codex SessionStart: appends warnings to systemMessage and additionalContext with exact Codex keys"
+else
+  fail "Codex SessionStart switch warning failed" "status=$st keys=$(out_keys) hso=$(hso_keys) msg=[$sw_msg] ctx=[$sw_ctx]"
 fi
 
 echo

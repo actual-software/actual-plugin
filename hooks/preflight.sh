@@ -48,7 +48,18 @@ envelope=$(cat)
 
 # A subprocess actual-cli spawned is not a session to brief (see
 # inside_actual_subprocess).
+if inside_actual_subprocess; then
+  exit 0
+fi
 if hooks_off; then
+  # If hooks stayed off via the /plugin row while ACTUAL_HOOKS or
+  # ACTUAL_PLAN_GATE was set to an unrecognized value (such as ACTUAL_HOOKS=ON),
+  # still tell the user and the agent once.
+  if [ "${ACTUAL_HOOKS:-}" != "off" ] && [ "${ACTUAL_PLAN_GATE:-}" != "off" ]; then
+    if switch_warn=$(switch_warning_due "$envelope" hooks-only); then
+      emit_sessionstart_context "$switch_warn" "" "$switch_warn"
+    fi
+  fi
   exit 0
 fi
 
@@ -91,8 +102,15 @@ if [ "$count" -eq 0 ]; then
       notice=$(docs_adr_without_rules_notice "$files" "$ADR_REFRESH_STATE" "$installed")
     fi
   fi
+  # Write the once-per-session switch-warning marker only right before emitting,
+  # after update and refresh finish, so a timeout earlier in the hook never
+  # swallows the warning for the rest of the session.
+  switch_warn=$(switch_warning_due "$envelope") || switch_warn=""
+  if [ -n "$switch_warn" ]; then
+    news=$(join_escaped "$news" "$(json_escape "$switch_warn")")
+  fi
   if [ -n "$notice" ] || [ -n "$news" ]; then
-    emit_sessionstart_context "$notice" "$news"
+    emit_sessionstart_context "$notice" "$news" "$switch_warn"
   fi
   exit 0
 fi
@@ -101,7 +119,12 @@ fi
 # next hook that can hand it to the agent.
 if block=$(cli_block_message "$dir" refresh); then
   adr_refresh_keep_news
-  emit_version_block SessionStart "${block} ${ASK_AGENT_ADVICE}"
+  switch_warn=$(switch_warning_due "$envelope") || switch_warn=""
+  if [ -n "$switch_warn" ]; then
+    emit_sessionstart_context "$switch_warn" "" "${block} ${ASK_AGENT_ADVICE}"$'\n\n'"${switch_warn}"
+  else
+    emit_version_block SessionStart "${block} ${ASK_AGENT_ADVICE}"
+  fi
   exit 0
 fi
 notice_due && plugin_notice=$(plugin_update_notice "$host")
@@ -150,4 +173,14 @@ else
   fi
   msg="${lead}: ${count} rule file(s) in ${dir} will be checked against ${checked}. Set ACTUAL_HOOKS=off to disable."
 fi
-emit_sessionstart_context "$msg" "$(join_escaped "$(adr_refresh_news problems)" "$plugin_notice")" "${shown:-}"
+switch_warn=$(switch_warning_due "$envelope") || switch_warn=""
+extra=$(join_escaped "$(adr_refresh_news problems)" "$plugin_notice")
+if [ -n "$switch_warn" ]; then
+  extra=$(join_escaped "$extra" "$(json_escape "$switch_warn")")
+  if [ -n "$shown" ]; then
+    shown="${shown}"$'\n'"${switch_warn}"
+  else
+    shown="$switch_warn"
+  fi
+fi
+emit_sessionstart_context "$msg" "$extra" "${shown:-}"
