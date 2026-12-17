@@ -80,8 +80,8 @@ check "unset switch is its default" "on (default)" "ignored:"
 diagnose_with ACTUAL_PLAN_CHECK=off ACTUAL_UNATTENDED=on
 check "switched-off check is called out" "[WARN] ACTUAL_PLAN_CHECK=off turns off: the plan check" "No checks are switched off"
 check "unattended approval is called out" "[WARN] ACTUAL_UNATTENDED=on turns on:" "No checks are switched off"
-before_list=${output%%All switches:*}
-if [[ "$before_list" == *"Checks switched off in this shell:"*"ACTUAL_PLAN_CHECK=off turns off"* ]]; then
+before_list=${output%%Plugin switches:*}
+if [[ "$before_list" == *"Switched off, or approving plans for you, in this shell:"*"ACTUAL_PLAN_CHECK=off turns off"* && "$output" == *"Plugin switches:"* ]]; then
   printf '  [PASS] %s\n' "switched-off checks come before the full list"
 else
   printf '  [FAIL] %s\n' "switched-off checks come before the full list"
@@ -98,6 +98,19 @@ check "count switch names what it accepts" "ignored: accepts a whole number" "so
 
 diagnose_with ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS=0
 check "a zero briefing budget is called out" "[WARN] ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS=0: characters briefed per session (0 turns briefing off)" "No checks are switched off"
+diagnose_with ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS=00
+check "a zero briefing budget written 00 is called out" "[WARN] ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS=00:" "No checks are switched off"
+diagnose_with ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS=-1
+check "a negative briefing budget is called out" "[WARN] ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS=-1:" "No checks are switched off"
+diagnose_with ACTUAL_RULES_BRIEF_LIMIT=1.5
+check "a decimal count is Claude Code's only" "used by Claude Code only" "ignored: accepts a whole number"
+
+diagnose_with ACTUAL_RULES_BRIEF_LIMIT=12345678901234 ACTUAL_RULES_BRIEF_MIN_SCORE=1234567890.1234567
+check "a long count is not shown" "used (value not shown)" "12345678901234"
+check "a long score is not shown" "used (value not shown)" "1234567890.1234567"
+
+diagnose_with ACTUAL_HOOKS=$'on\nleak-me' ACTUAL_ADR_REFRESH_EVERY=$'1\nleak-me'
+check "a value with a second line is not shown" "set (not shown)" "leak-me"
 
 diagnose_with ACTUAL_UNATENDED=on
 check "an unknown name is not listed" "Plugin Settings" "ACTUAL_UNATENDED"

@@ -143,10 +143,14 @@ switch_effect() {
     on-off:*) SETTING_EFFECT="ignored: accepts on/off" ;;
     off:*) SETTING_EFFECT="ignored: accepts off" ;;
     count:*)
-      case "$value" in
-        *[!0-9]*) SETTING_EFFECT="ignored: accepts a whole number" ;;
-        *) SETTING_EFFECT="$value" ;;
-      esac
+      if [[ $value =~ ^[0-9]+$ ]]; then
+        SETTING_EFFECT="$value"
+      elif [[ $value =~ $number ]]; then
+        # Claude Code reads any number here; Codex only a whole one.
+        SETTING_EFFECT="used by Claude Code only"
+      else
+        SETTING_EFFECT="ignored: accepts a whole number"
+      fi
       ;;
     score:*)
       if [[ $value =~ $number ]]; then
@@ -162,14 +166,21 @@ switch_effect() {
 section "Plugin Settings"
 
 switched_off=0
-printf "  Checks switched off in this shell:\n"
+printf "  Switched off, or approving plans for you, in this shell:\n"
 while IFS='|' read -r name accepts default row flag what; do
   value="${!name:-}"
+  # Claude Code reads a count as a number, so 00, 0.0 or -1 turns briefing off
+  # as 0 does.
+  shown="$flag"
+  if [ "$accepts" = count ] && [[ $value =~ ^(-[0-9]+([.][0-9]+)?|0+([.]0+)?)$ ]]; then
+    is_short_setting "$value" && shown="$value"
+    value=0
+  fi
   if [ "$flag" != "-" ] && [ "$value" = "$flag" ]; then
     case "$flag" in
       on) warn "$name=on turns on: $what" ;;
       off) warn "$name=off turns off: $what" ;;
-      *) warn "$name=$flag: $what" ;;
+      *) warn "$name=$shown: $what" ;;
     esac
     switched_off=$((switched_off + 1))
   fi
@@ -189,6 +200,8 @@ while IFS='|' read -r name accepts default row flag what; do
     shown="$value"
   else
     shown="set (not shown)"
+    # The effect column mustn't show what the value column hides.
+    if [ "$SETTING_EFFECT" = "$value" ]; then SETTING_EFFECT="used (value not shown)"; fi
   fi
   # Unset, or a value the plugin ignores, leaves the /plugin row in charge.
   case "$SETTING_EFFECT" in
@@ -318,5 +331,6 @@ fi
 # --- Summary ---
 
 section "Diagnostic Complete"
-info "Review [FAIL] and [WARN] items above for issues to resolve."
+info "Review [FAIL] items above for issues to resolve."
+info "[WARN] items switch a check off or approve plans for you; change them only if that isn't what you want."
 info "For detailed error help, see references/error-catalog.md"
