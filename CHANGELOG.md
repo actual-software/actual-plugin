@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The actual skill's `diagnose.sh` now lists the plugin's settings as your shell sees them: each `ACTUAL_` switch, its value or "not set", and what that value does, such as "on (default)" or "ignored: accepts on/off". Switches that turn a check off or approve plans for you, such as `ACTUAL_HOOKS=off` or `ACTUAL_UNATTENDED=on`, come first. An `ACTUAL_` name the plugin and the CLI don't read is listed by name only, never its value, with the switch it's close to, such as "Did you mean ACTUAL_UNATTENDED?". Rows under `/plugin` aren't visible to the script, and it says so (#223). See [Settings](https://docs.actual.ai/plugin/settings)
 - Codex sessions report their end the way Claude Code sessions do. The plugin's Codex hooks now include `SessionEnd` (Codex 0.166 or later), so a Codex session sends `actual.session.ended`, always with the reason `other`, and signed in, the session's token totals per model, read from its rollout. Codex asks you once to trust the new hook. See [Hooks](https://docs.actual.ai/plugin/hooks)
 
 ### Changed
