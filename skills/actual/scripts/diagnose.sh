@@ -100,6 +100,7 @@ ACTUAL_PLAN_GATE|off|on|-|off|all of the plugin'"'"'s hooks (old name for ACTUAL
 ACTUAL_PLAN_CHECK|on-off|on|planCheck|off|the plan check
 ACTUAL_IMPL_CHECK|on-off|on|implCheck|off|the check of each turn'"'"'s changes
 ACTUAL_UNATTENDED|on-off|off|unattended|on|approving plans for an agent nobody is watching
+ACTUAL_REPORT_USE_ALLOW|on-off|off|reportUseAllow|on|approving the agent'"'"'s actual rules report-use command
 ACTUAL_RULES_BRIEF|off|on|-|off|rule briefing on reads and writes
 ACTUAL_RULES_BRIEF_READS|on-off|on|briefReads|off|rule briefing on file reads
 ACTUAL_RULES_BRIEF_WRITES|on-off|on|briefWrites|off|rule briefing on file writes
@@ -110,6 +111,8 @@ ACTUAL_PRINT_MODE|on-off|auto|-|-|treating the session as claude -p at the end o
 ACTUAL_ADR_REFRESH|off|on|-|-|refreshing the rule files before checks and briefing
 ACTUAL_ADR_REFRESH_EVERY|count|300|-|-|seconds between refreshes on tool calls
 ACTUAL_RULES_BRIEF_NOTICE|off|on|-|-|Codex only: the line that says what a brief carried
+ACTUAL_AUTO_UPDATE|on-off|off|autoUpdate|-|updating the CLI and the plugin at session start
+ACTUAL_MCP|on-off|off|mcpServer|-|the actual mcp server'"'"'s read-only checks as tools
 ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS|count|48000|maxSessionChars|0|characters briefed per session (0 turns briefing off)
 ACTUAL_RULES_BRIEF_LIMIT|count|CLI default|limit|-|decisions per brief
 ACTUAL_RULES_BRIEF_RULES_PER_DECISION|count|CLI default|rulesPerDecision|-|rules per decision in a brief
