@@ -135,7 +135,7 @@ Show the draft in full, or the change before and after, then ask in one interact
 - **Update.** Apply the change or not.
 - **Delete.** Delete it or keep it.
 
-Signed out there's no status to pick. Drafts live in Actual AI, so the CLI writes only accepted ADRs into `docs/adr/` and refuses `--status draft` there. A person who wants a draft, or wants the ADR in Actual AI, signs in first. `actual login` opens a browser, so the person runs it, in their terminal or, in Claude Code, by typing `! actual login` at the prompt. Wait until they say it's done, run `actual whoami` and read Actual AI's decisions as above, then ask again. Never script the browser or the consent page. The files a signed-out `create` wrote stay in `docs/adr/`, and Actual AI doesn't have them; they go there only on the person's yes, as "Files in docs/adr/ that Actual AI doesn't have" below says.
+Signed out there's no status to pick: this skill creates accepted ADRs in `docs/adr/`, passing `--status accepted` on the person's yes. A person who wants a draft, or wants the ADR in Actual AI, signs in first. `actual login` opens a browser, so the person runs it, in their terminal or, in Claude Code, by typing `! actual login` at the prompt. Wait until they say it's done, run `actual whoami` and read Actual AI's decisions as above, then ask again. Never script the browser or the consent page. The files a signed-out `create` wrote stay in `docs/adr/`, and Actual AI doesn't have them; they go there only on the person's yes, as "Files in docs/adr/ that Actual AI doesn't have" below says.
 
 Only when no such tool exists, ask in your reply and end your turn on the question.
 
@@ -157,15 +157,17 @@ actual adr create "<title>" \
   --policy "MUST: <statement>" --policy "SHOULD_NOT: <statement>" \
   --deciders "<name or team>" \
   --scope 'services/**' \
+  --status accepted \
   --json
 ```
 
-- `--json` prints `adr_id`, `status`, `decision_file`, the new file under `docs/adr/`, and `rule_file`, its rule file under `.actual/rules/`.
+- Always pass `--status accepted` here: the person said yes to an accepted ADR. From a CLI newer than 0.23.0, a `create` run from an agent's shell without it writes a draft with no rule file, which no check reads.
+- `--json` prints `adr_id`, `status`, `decision_file`, the new file under `docs/adr/`, and `rule_file`, its rule file under `.actual/rules/`. If `status` says `draft` or `rule_file` is missing, the ADR doesn't govern: tell the person so instead of saying the checks enforce it.
 - From a CLI newer than 0.23.0, `warnings` holds a warning naming each `--scope` glob that matches no file in the repository, with the `actual adr update` that fixes them; it's left out when there are none. The decision is still written, exactly as the person approved it. Pass the warning on, and ask whether to fix the glob with that command or keep it for files that come later. When the warning names every glob of the scope that doesn't start with `!`, the checks don't apply the decision yet: tell the person so, instead of saying the checks enforce it.
 - The CLI runs Actual AI's save check first. When the decision would be refused it writes nothing, lists each reason and exits 1: fix the draft and run it again.
 - From actual 0.23.0 it also compares the decision with the decision docs under `docs/adr/`, as `actual adr check` does. When it looks like one of them, it writes nothing, names each file it looks like and exits 1. Show the person those files and ask, in one interactive question as above, whether to keep both, fold the new decision into the existing one with `actual adr update`, or drop it. Re-run the same command with `--allow-duplicate` only when they say to keep both. Before 0.23.0 the CLI writes it anyway, and **Check the file** finds the duplicate afterwards.
 - The file's name starts with the decision's new id, so `create` can't replace a file the repository has.
-- Never pass `--status draft`. Signed out, the CLI refuses it (exit 2).
+- Never pass `--status draft` signed out. Up to actual 0.23.0 the CLI refuses it (exit 2).
 
 Then add the draft's Rationale, Consequences and References to the end of `decision_file`, in the template's shape and spaced the way the CLI spaces them, so a later `actual adr update` can write the file back whole. After the last policy comes one blank line and `## Rationale` if the draft has one, then a blank line and `## Consequences` if it has any, then two blank lines and `## References` if it has any. A blank line follows each heading, items are `- ` lines, and `## Consequences` keeps both labels, `Positive:` and `Negative:`, even when one list is empty. Don't change anything above them.
 
