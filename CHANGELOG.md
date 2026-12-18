@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.7.12] - 2026-12-17
+
 ### Added
 - The actual skill's `diagnose.sh` now lists the plugin's settings as your shell sees them: each `ACTUAL_` switch, its value or "not set", and what that value does, such as "on (default)" or "ignored: accepts on/off". Switches that turn a check off or approve plans for you, such as `ACTUAL_HOOKS=off` or `ACTUAL_UNATTENDED=on`, come first. Rows under `/plugin` aren't visible to the script, and it says so (#223). See [Settings](https://docs.actual.ai/plugin/settings)
 - With Actual CLI 0.24.0 or later, when the CLI finds that a plugin update doesn't match the release Actual published, or couldn't check it, your agent tells you as the next session starts or resumes, with what to run, in any repository. In Claude Code you also hear when Actual turned the plugin off in Codex (#141). See [Install the plugin](https://docs.actual.ai/install-plugin#how-updates-are-checked)
@@ -14,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - With Actual CLI 0.23.0 or later, when you're signed out, or signed in where your repository isn't in Actual AI, and a new decision looks like one already under `docs/adr/`, your agent shows you the match and asks what to do, and writes the new one only if you say to keep both. Before, it could tell you that keeping both needed a sign-in. Requested by @Tj-Github30 in [#201](https://github.com/actual-software/actual-plugin/issues/201). See [adr-draft](https://docs.actual.ai/plugin/skills/adr-draft)
+- The actual, adr-draft and adr-bootstrap skills describe `actual adr create --all` as Actual CLI 0.20.0 and later run it: each file marked accepted is published at once and renamed to the decision's names, also when your agent runs it, and a file whose scope or publish step failed is sent again on the next run. Before asking whether to run it, the agent now names which of the files are marked accepted and will govern in Actual AI at once. The skills no longer mention `--json`'s `merged` and `waits_for_merge`, which that release removes. See [Send every decision file to Actual AI](https://docs.actual.ai/guides/write-and-draft-decisions#send-every-decision-file-to-actual-ai)
 
 ### Fixed
 - A Windows line-ending setting (`core.autocrlf`) no longer makes your copy of the plugin differ from the release, including a copy installed before this release once it updates (#141). See [Install the plugin](https://docs.actual.ai/install-plugin#how-updates-are-checked)
