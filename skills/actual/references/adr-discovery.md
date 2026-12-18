@@ -14,15 +14,15 @@ The checks (`plan-check`, `impl-check`, `rules`) read only `.actual/rules/`. An 
 
 | State | Meaning | What to do |
 |-------|---------|------------|
-| `synced` | Written by Actual AI's sync | Nothing |
-| `synced-edited` | A synced doc changed here (uncommitted, or, when signed in, it differs from Actual AI). The next sync overwrites the change | Tell the user. Offer `actual adr update <id> …` to save the change in Actual AI, or reverting it. Never normalize it |
+| `synced` | Written by Actual AI's earlier context file sync | Nothing |
+| `synced-edited` | A synced doc changed here (uncommitted, or, when signed in, it differs from Actual AI) | Tell the user. Offer `actual adr update <id> …` to save the change in Actual AI, or reverting it. Never normalize it |
 | `managed` | Written by the CLI, and its rule file is up to date | Nothing |
 | `stale` | Written by the CLI, and the doc's title, status, scope or policies changed | `normalize` re-indexes it |
 | `missing-rule` | Has a decision header but no rule file | `normalize` writes one |
 | `broken` | Had a decision header but no longer reads as a decision | `normalize` converts it again, keeping its id |
 | `unmanaged` | An ADR in another format | `normalize` converts it |
 | `possible-duplicate` | Looks like a decision the repository already has (`duplicate_of`) | Ask the user before converting |
-| `legacy` | Written by `actual adr-bot` (with a `.claude/rules/` file beside it) | Leave it by default. adr-bot writes it again on its next run, and Actual AI's sync replaces it. Convert it only if the user asks (`--legacy`). Once it's converted as accepted, with its rule file, offer to remove the `.claude/rules/` copy `legacy_files` names, which then repeats it |
+| `legacy` | Written by `actual adr-bot` (with a `.claude/rules/` file beside it) | Leave it by default. adr-bot writes it again on its next run. Convert it only if the user asks (`--legacy`). Once it's converted as accepted, with its rule file, offer to remove the `.claude/rules/` copy `legacy_files` names, which then repeats it |
 | `orphan-rule` | A rule file whose decision has no doc | Report it |
 | `ignored` | An index, a template, or marked `<!-- actual:ignore -->` | Nothing |
 
@@ -72,7 +72,7 @@ An `accepted` decision governs at once; a `draft` waits. The status comes from t
 ## Actual AI users
 
 - ADRs merged into the repository through the context file sync show as `synced`. The CLI never rewrites them; changes belong in Actual AI.
-- Once an unmanaged ADR is normalized, `actual adr normalize <file> --push` (signed in) saves it to Actual AI, as `actual adr create --file` does. The pair is renamed to the sync's names, and the sync owns it from then on. Ask before pushing: it publishes to the user's organization.
+- Once an unmanaged ADR is normalized, `actual adr normalize <file> --push` (signed in) saves it to Actual AI, as `actual adr create --file` does. The pair is renamed to the names Actual AI gives the decision, and Actual AI holds it from then on. Ask before pushing: it publishes to the user's organization.
 
 ## Provenance
 
