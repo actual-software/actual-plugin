@@ -103,7 +103,7 @@
       "type": "boolean",
       "title": "Update the CLI and the plugin at session start",
       "default": false,
-      "description": "At each session start, run actual update --auto, which upgrades the actual CLI and this plugin with nobody asked. The CLI checks its own release's signature; the plugin update it carries is not yet signed. Off, run actual update yourself. ACTUAL_AUTO_UPDATE=on or =off wins over this setting."
+      "description": "At each session start, run actual update --auto, which upgrades the actual CLI and this plugin with nobody asked. The CLI checks its own release's signature, and from CLI 0.24.0 it also checks the plugin update against the release Actual signed; your agent tells you if it doesn't match. Off, run actual update yourself. ACTUAL_AUTO_UPDATE=on or =off wins over this setting."
     },
     "mcpServer": {
       "type": "boolean",
