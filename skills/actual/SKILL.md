@@ -579,13 +579,16 @@ place that distinction is applied.
 | `ACTUAL_ADR_REFRESH=off` | Turn off the ADR refresh step alone: no hook runs `actual adr refresh`, so the checks and briefing read `.actual/rules/` as it stands, as a run of the checks from a terminal does. On by default |
 | `ACTUAL_ADR_REFRESH_EVERY=<seconds>` | How far apart a tool call's hook (Read, Edit, Write, Bash) refreshes per checkout. Session start, prompts, plan exit and Stop refresh every time. Default 300; 0 refreshes on every call |
 | `ACTUAL_RULES_BRIEF_NOTICE=off` | Codex only: `rules-brief.sh` passes `--no-brief-notice`, so the CLI leaves out the one-line `systemMessage` that tells the user what a brief carried. The brief itself still reaches the agent. On by default |
+| `ACTUAL_REPORT_USE_ALLOW=on` | `report-use-allow.sh` approves `actual rules report-use` for the agent, scoped to the session and repository, so that command never asks. Off by default: the command goes through the user's own permission settings. Same as the `reportUseAllow` row; `=off` forces it off over the row |
+| `ACTUAL_AUTO_UPDATE=on` | `preflight.sh` runs `actual update --auto` at session start, which upgrades the CLI and this plugin with nobody asked. Off by default: the user runs `actual update`. Same as the `autoUpdate` row; `=off` forces it off over the row |
+| `ACTUAL_MCP=on` | `hooks/mcp-server.sh`, the plugin's MCP server in `.mcp.json`, runs `actual mcp`, the CLI's read-only checks as tools. Off by default: the server connects with no tools. Same as the `mcpServer` row; `=off` forces it off over the row |
 | `ACTUAL_RULES_BRIEF=off` | Disable briefing alone — both the `Read` hook and the mod, and in Codex the briefing hook and the summary line — while `plan-gate.sh` and `impl-gate.sh` keep running. Briefing is the only path that fires on every read, so it is the only one whose cost is worth dropping on its own |
 | `ACTUAL_CLI_SUBPROCESS=1` | Set by actual-cli on the nested `claude -p` it runs as its conformance judge. Every hook and the mod exit silently when it is set: without it the judge's own `Stop` hook reruns `impl-check` and recurses, and briefing would inject rules into the judge's prompt that it was never asked to weigh |
 | `ACTUAL_HOOK_DEBUG=1` | Report the ADR refresh step's outcome each time `rules-brief.sh` runs (`actual-rules-brief: refresh state=… exit=… root=…`), and what briefing did, on stderr for the hook and in the transcript plus the model's context for the mod, which also adds a note when it does not brief: the resolved rules directory, the CLI's exit status and stderr, the reason a reply was dropped, and the characters injected so far against the session cap. Diagnostic only — it never changes a forwarding decision |
 | `ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS` | Characters of rule context briefing may inject in one session before it stops and says so (default 48000). Measured basis: 40 governed files against a 425-rule repository injected 18,751 characters with dedup active, so the default is ~2.5x an ordinary session. `0` disables briefing where the mod loads; `rules-brief.sh` enforces no cap under Claude Code, and under Codex passes it to the CLI as `--max-session-chars`, which enforces it |
 | `ACTUAL_RULES_BRIEF_LIMIT`, `_RULES_PER_DECISION`, `_MAX_CHARS`, `_MIN_SCORE` | Forwarded by the mod to `actual rules brief` as `--limit`, `--rules-per-decision`, `--max-chars`, `--min-score`, and only when set (`rules-brief.sh` forwards them only under Codex, and only when each is a plain number), so the CLI keeps owning its own defaults. `_MIN_SCORE` especially: unset it defers to the repository's `rules_min_score`, and a score measures how narrowly a rule's `verify` glob is written rather than how relevant the rule is, so no cross-repository default is correct |
 
-`/plugin` shows thirteen labelled `userConfig` rows
+`/plugin` shows sixteen labelled `userConfig` rows
 (`.claude-plugin/plugin.json`), one for each of these variables: the switches
 `ACTUAL_HOOKS` (as `allHooks`), `ACTUAL_PLAN_CHECK` (`planCheck`),
 `ACTUAL_IMPL_CHECK` (`implCheck`), `ACTUAL_RULES_BRIEF_READS` (`briefReads`)
@@ -594,12 +597,18 @@ and `ACTUAL_RULES_BRIEF_WRITES` (`briefWrites`); the briefing limits
 (`maxChars`), `_LIMIT` (`limit`),
 `_RULES_PER_DECISION` (`rulesPerDecision`) and `_MIN_SCORE` (`minScore`);
 `ACTUAL_OVERRIDE_DIALOG` (`overrideDialog`), `ACTUAL_UNATTENDED` (`unattended`)
-and `ACTUAL_HOOK_DEBUG` (`debug`). The other variables have none. The mod
-reads every row but `planCheck` and `implCheck`, whose checks only the hooks
-run. The hooks read the five switch rows and `unattended`, from the
+and `ACTUAL_HOOK_DEBUG` (`debug`); and the opt-in switches
+`ACTUAL_REPORT_USE_ALLOW` (`reportUseAllow`), `ACTUAL_AUTO_UPDATE`
+(`autoUpdate`) and `ACTUAL_MCP` (`mcpServer`). The other variables have none. The mod
+reads every row but `planCheck`, `implCheck` and the three opt-in switches,
+which only the hooks and the MCP server read.
+The hooks read the five switch rows and `unattended`, from the
 `CLAUDE_PLUGIN_OPTION_<KEY>` variables Claude Code exports to every hook once a
 row has a value (`ALLHOOKS`, `PLANCHECK`, `IMPLCHECK`, `BRIEFREADS`,
-`BRIEFWRITES`, `UNATTENDED`). An environment variable wins over its
+`BRIEFWRITES`, `UNATTENDED`), plus `reportUseAllow` and `autoUpdate`
+(`REPORTUSEALLOW`, `AUTOUPDATE`). Claude Code gives an MCP server none of those
+variables, so `.mcp.json` passes the `mcpServer` row to `mcp-server.sh` as
+`CLAUDE_PLUGIN_OPTION_MCPSERVER`. An environment variable wins over its
 row: the row is the durable preference, the variable is the override for one
 session. The exception is `debug`, which is ORed with `ACTUAL_HOOK_DEBUG`
 rather than overridden by it.
