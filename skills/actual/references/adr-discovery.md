@@ -23,7 +23,7 @@ The checks (`plan-check`, `impl-check`, `rules`) read only `.actual/rules/`. An 
 | `unmanaged` | An ADR in another format | `normalize` converts it |
 | `possible-duplicate` | Looks like a decision the repository already has (`duplicate_of`) | Ask the user before converting |
 | `legacy` | Written by `actual adr-bot` (with a `.claude/rules/` file beside it) | Leave it by default. adr-bot writes it again on its next run. Convert it only if the user asks (`--legacy`). Once it's converted as accepted, with its rule file, offer to remove the `.claude/rules/` copy `legacy_files` names, which then repeats it |
-| `orphan-rule` | A rule file whose decision has no doc | Report it |
+| `orphan-rule` | A rule file under `.actual/rules/` that no doc under `docs/adr/` backs: its decision's doc is gone, or, with no `adr_id`, its header names no decision. No `refresh` updates or removes a file without an `adr_id`, yet the checks enforce its rules | Report it. For one without an `adr_id`, ask the user whether to delete it or keep it, since a person may have written it by hand on purpose, and delete it only on a yes |
 | `ignored` | An index, a template, or marked `<!-- actual:ignore -->` | Nothing |
 
 ## Workflow
