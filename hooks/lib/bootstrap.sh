@@ -263,6 +263,110 @@ brief_off() {
   esac
 }
 
+# Append one warning to SWITCH_WARNINGS when switch $1 holds a non-empty value
+# $2 outside the values $3 accepts ("on-off" accepts "on" or "off"; "off-only"
+# accepts "off", and treats "on" as unset with no warning because it already
+# matches the default). $4 names the feature and $5 ("on" or "off") the
+# effective state the plugin kept instead.
+append_switch_warn() {
+  local name="$1" val="$2" kind="$3" label="$4" effective="$5" expected note
+  case "$val" in
+    ''|on|off) return 0 ;;
+  esac
+  case "$kind" in
+    on-off) expected='"on" or "off"' ;;
+    *) expected='"off"' ;;
+  esac
+  note="Actual AI ignored ${name}=${val} (expected ${expected}); ${label} stayed ${effective}."
+  SWITCH_WARNINGS="${SWITCH_WARNINGS}${SWITCH_WARNINGS:+ }${note}"
+}
+
+# Print one warning message covering every ACTUAL_* on/off switch set to a value
+# the plugin ignores, or nothing when every switch is valid or unset. With
+# $1 = "hooks-only", inspects only ACTUAL_HOOKS and ACTUAL_PLAN_GATE (for when
+# hooks_off is true via the /plugin allHooks row).
+invalid_switch_warning() {
+  local mode="${1:-all}" SWITCH_WARNINGS="" state brief_state
+
+  if hooks_off; then state=off; else state=on; fi
+  append_switch_warn ACTUAL_HOOKS "${ACTUAL_HOOKS:-}" on-off "hooks" "$state"
+  append_switch_warn ACTUAL_PLAN_GATE "${ACTUAL_PLAN_GATE:-}" off-only "hooks" "$state"
+
+  if [ "$mode" = "hooks-only" ]; then
+    [ -n "$SWITCH_WARNINGS" ] && printf '%s' "$SWITCH_WARNINGS"
+    return 0
+  fi
+
+  if unattended_on; then state=on; else state=off; fi
+  append_switch_warn ACTUAL_UNATTENDED "${ACTUAL_UNATTENDED:-}" on-off "unattended mode" "$state"
+
+  if plan_check_off; then state=off; else state=on; fi
+  append_switch_warn ACTUAL_PLAN_CHECK "${ACTUAL_PLAN_CHECK:-}" on-off "plan check" "$state"
+
+  if impl_check_off; then state=off; else state=on; fi
+  append_switch_warn ACTUAL_IMPL_CHECK "${ACTUAL_IMPL_CHECK:-}" on-off "implementation check" "$state"
+
+  if brief_off read; then state=off; else state=on; fi
+  append_switch_warn ACTUAL_RULES_BRIEF_READS "${ACTUAL_RULES_BRIEF_READS:-}" on-off "read briefing" "$state"
+
+  if brief_off write; then state=off; else state=on; fi
+  append_switch_warn ACTUAL_RULES_BRIEF_WRITES "${ACTUAL_RULES_BRIEF_WRITES:-}" on-off "write briefing" "$state"
+
+  # Avoid walking ancestor processes (print_mode_on) unless ACTUAL_PRINT_MODE is
+  # actually set to an unrecognized value.
+  case "${ACTUAL_PRINT_MODE:-}" in
+    ''|on|off) ;;
+    *)
+      if print_mode_on; then state=on; else state=off; fi
+      append_switch_warn ACTUAL_PRINT_MODE "${ACTUAL_PRINT_MODE}" on-off "print mode" "$state"
+      ;;
+  esac
+
+  if unattended_on || { ! is_codex_host && [ "${CLAUDE_PLUGIN_OPTION_OVERRIDEDIALOG:-}" = "false" ]; }; then
+    state=off
+  else
+    state=on
+  fi
+  append_switch_warn ACTUAL_OVERRIDE_DIALOG "${ACTUAL_OVERRIDE_DIALOG:-}" on-off "override dialog" "$state"
+
+  if brief_off read && brief_off write; then brief_state=off; else brief_state=on; fi
+  append_switch_warn ACTUAL_RULES_BRIEF "${ACTUAL_RULES_BRIEF:-}" off-only "rule briefing" "$brief_state"
+
+  append_switch_warn ACTUAL_ADR_REFRESH "${ACTUAL_ADR_REFRESH:-}" off-only "ADR refresh" "on"
+  append_switch_warn ACTUAL_GATE_RANK "${ACTUAL_GATE_RANK:-}" off-only "gate ranking" "on"
+
+  if unattended_on || [ "${ACTUAL_OVERRIDE_DIALOG:-on}" = "off" ]; then
+    state=off
+  else
+    state=on
+  fi
+  append_switch_warn ACTUAL_CODEX_PICKER "${ACTUAL_CODEX_PICKER:-}" off-only "Codex picker" "$state"
+
+  append_switch_warn ACTUAL_RULES_BRIEF_NOTICE "${ACTUAL_RULES_BRIEF_NOTICE:-}" off-only "Codex brief notice" "$brief_state"
+
+  [ -n "$SWITCH_WARNINGS" ] && printf '%s' "$SWITCH_WARNINGS"
+  return 0
+}
+
+# Print invalid_switch_warning once per session (keyed on session_id in the hook
+# cache) and return 0, or print nothing and return 1 when every switch is valid
+# or this session was already warned.
+switch_warning_due() {
+  local envelope="$1" mode="${2:-all}" warn sid marker
+  warn=$(invalid_switch_warning "$mode")
+  [ -n "$warn" ] || return 1
+  sid=$(extract_json_string_field "$envelope" session_id) || sid=""
+  if [ -n "$sid" ]; then
+    marker=$(cache_path switch-warn "$sid") || marker=""
+    if [ -n "$marker" ]; then
+      [ -f "$marker" ] && [ -O "$marker" ] && return 1
+      find "${marker%/*}" -maxdepth 1 -name 'switch-warn-*' -mtime +1 -delete 2>/dev/null
+      store_cli_verdict "$marker" said
+    fi
+  fi
+  printf '%s' "$warn"
+}
+
 # True when a SessionStart envelope ($1) names source $2. A substring match with
 # whitespace dropped, like is_deny_decision, so nothing parses JSON.
 session_source_is() {
@@ -1376,14 +1480,20 @@ is_score() {
 # --- JSON writing ---
 
 # Escape a string for use inside a JSON string literal. Pure parameter expansion,
-# no subprocesses. Order matters: backslashes first.
+# no subprocesses. Order matters: backslashes first; C locale strips any
+# remaining ASCII control bytes (U+0000-U+001F) that RFC 8259 forbids unescaped
+# while leaving UTF-8 multibyte bytes (0x80-0xFF) intact.
 json_escape() {
+  local LC_ALL=C
   local s="$1"
   s=${s//\\/\\\\}
   s=${s//\"/\\\"}
+  s=${s//$'\b'/\\b}
+  s=${s//$'\f'/\\f}
   s=${s//$'\t'/\\t}
   s=${s//$'\r'/\\r}
   s=${s//$'\n'/\\n}
+  s=${s//[[:cntrl:]]/}
   printf '%s' "$s"
 }
 
