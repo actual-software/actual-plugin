@@ -15,6 +15,24 @@ info() { printf "  [INFO] %s\n" "$1"; }
 warn() { printf "  [WARN] %s\n" "$1"; }
 section() { printf "\n=== %s ===\n" "$1"; }
 
+# URL $1 with any user name, password or token before its host hidden, so
+# https://user:token@host/path prints as https://***@host/path. A remote with
+# no ://, such as git@host:owner/repo.git, carries no secret and prints as is.
+hide_url_credentials() {
+  local url="$1" scheme rest authority
+  case "$url" in
+    *://*) ;;
+    *) printf '%s' "$url"; return 0 ;;
+  esac
+  scheme=${url%%://*}
+  rest=${url#*://}
+  authority=${rest%%/*}
+  case "$authority" in
+    *@*) printf '%s://***@%s%s' "$scheme" "${authority##*@}" "${rest#"$authority"}" ;;
+    *) printf '%s' "$url" ;;
+  esac
+}
+
 check_binary() {
   local name="$1"
   local path
@@ -307,7 +325,11 @@ if command -v git >/dev/null 2>&1 && [ "$(git rev-parse --is-inside-work-tree 2>
   pass "Inside a git repository"
   branch=$(git branch --show-current 2>/dev/null) || branch=""
   info "Branch: ${branch:-(detached HEAD)}"
-  remote=$(git remote get-url origin 2>/dev/null) || remote="(no origin remote)"
+  if remote=$(git remote get-url origin 2>/dev/null); then
+    remote=$(hide_url_credentials "$remote")
+  else
+    remote="(no origin remote)"
+  fi
   info "Origin: $remote"
 elif [ "$(git rev-parse --is-bare-repository 2>/dev/null)" = true ]; then
   info "Bare git repository (no working tree)"

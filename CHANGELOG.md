@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The actual skill's `diagnose.sh` no longer prints a user name, password or token kept in your `origin` remote's URL. A remote such as `https://user:TOKEN@github.com/acme/app.git` now shows as `https://***@github.com/acme/app.git`. Before, the token appeared in the script's output, which your agent can paste into a chat or an issue. Reported by @Tj-Github30 (#237). See [Actual skill](https://docs.actual.ai/plugin/skills/actual)
+
 ## [3.8.0] - 2026-12-18
 
 ### Added
