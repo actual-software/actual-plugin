@@ -153,8 +153,9 @@ ctx=$(jq -r '.hookSpecificOutput.additionalContext // ""' < "${WORK}/out" 2>/dev
 shown=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
 if [ "$st" = 0 ] && [ "$(out_keys)" = "hookSpecificOutput,systemMessage" ] && [ "$(hso_keys)" = "additionalContext,hookEventName" ] \
    && [[ $ctx == *"governance is active"* ]] && [[ $ctx == *"Plan-mode turn"* ]] && [[ $ctx != *"exit plan mode"* ]] \
+   && [[ $ctx == *"Make the last line of every implementation plan you present, inside the plan and outside any code block, read Languages: ["* ]] \
    && [ "$shown" = "Actual AI checks this repository's changes against its 1 ADR." ]; then
-  pass "Codex SessionStart: governance is active, described for Codex's Plan mode, and the user is told checks are on"
+  pass "Codex SessionStart: governance is active, described for Codex's Plan mode, asks for the plan's Languages: line, and the user is told checks are on"
 else
   fail "Codex SessionStart context wrong" "st=$st keys=$(out_keys) ctx=$ctx shown=$shown"
 fi
