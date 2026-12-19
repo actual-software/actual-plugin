@@ -315,6 +315,31 @@ have_actual() {
   command -v actual >/dev/null 2>&1
 }
 
+# Where the hooks look for `actual` when it isn't on PATH, in this order: where
+# install-cli.sh puts it, then Homebrew's two prefixes. The same folders, in
+# the same order, as hooks/actual-hook.sh's lookup, so every hook finds the
+# same CLI. install-cli.sh keeps its own copy, which the hook tests compare.
+ACTUAL_FALLBACK_DIRS="${HOME:-}/.local/bin /opt/homebrew/bin /usr/local/bin"
+
+# Put the first of those folders that holds an executable `actual` at the end
+# of the hooks' PATH, when `actual` isn't on it already, so nothing else a hook
+# runs resolves differently. CLI_DIR_ADDED names the folder, for preflight.sh
+# to hand the session's own commands the same PATH. Runs as this file is
+# sourced, and again in preflight.sh after an install.
+CLI_DIR_ADDED=""
+use_actual_off_path() {
+  local dir
+  have_actual && return 0
+  for dir in $ACTUAL_FALLBACK_DIRS; do
+    if [ -x "${dir}/actual" ]; then
+      PATH="${PATH}:${dir}"
+      CLI_DIR_ADDED=$dir
+      return 0
+    fi
+  done
+}
+use_actual_off_path
+
 # The oldest CLI release this plugin supports. 0.20.0 is the first whose
 # `adr refresh` adds a signed-in checkout with decisions to Actual AI by itself
 # and reports it ("Added …"), or reports that it isn't there yet with

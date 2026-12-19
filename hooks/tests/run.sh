@@ -42,9 +42,20 @@ trap 'rm -rf "$WORK"' EXIT
 # a logical path would fail on that symlink alone.
 WORK=$(cd "$WORK" && pwd -P) || exit 1
 
+# A session start with no CLI installs one (install-cli.sh), and every hook
+# finds a CLI in ~/.local/bin. So no run here sees the developer's home, and
+# none installs: the install cases below turn it back on with fakes. The stubs
+# lead every no-CLI PATH and record any call that would reach the network.
+export HOME="${WORK}/home" ACTUAL_CLI_INSTALL=off
+mkdir -p "$HOME" "${WORK}/empty-bin"
+for tool in curl npm; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/net-calls"\nexit 1\n' "$tool" "$WORK" > "${WORK}/empty-bin/${tool}"
+  chmod +x "${WORK}/empty-bin/${tool}"
+done
+
 REPO_WITH_RULES="${WORK}/with-rules"
 REPO_NO_RULES="${WORK}/no-rules"
-mkdir -p "${REPO_WITH_RULES}/.actual/rules" "${REPO_NO_RULES}" "${WORK}/empty-bin"
+mkdir -p "${REPO_WITH_RULES}/.actual/rules" "${REPO_NO_RULES}"
 # Real git repos, so resolve_repo_root's `git rev-parse` branch is deterministic
 # no matter where TMPDIR lives (a TMPDIR nested inside a checkout would otherwise
 # resolve to that outer repo and make the fallback tests flaky).
@@ -4583,6 +4594,302 @@ if bash "${TESTS_DIR}/diagnose.sh"; then
 else
   fail "Diagnostic regression checks"
 fi
+
+echo
+echo "=== Installing the CLI as a session starts (install-cli.sh) ==="
+# Against fakes of curl, npm, uname and getconf, and a copy of the hooks whose
+# pinned hash is the test archive's, so the real pin stays untouched and is
+# checked on its own below. Each case gets a fresh HOME, and CI is unset,
+# which GitHub's runners set and the script skips under.
+INST="${WORK}/install"
+rm -rf "$INST"
+mkdir -p "${INST}/fakes" "${INST}/serve" "${INST}/pkg"
+cat > "${INST}/fakes/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${INST}/curl-calls"
+out=""
+while [ \$# -gt 1 ]; do [ "\$1" = -o ] && out=\$2; shift; done
+[ -f "${INST}/serve/\${1##*/}" ] && [ -n "\$out" ] && cp "${INST}/serve/\${1##*/}" "\$out" || exit 22
+EOF
+cat > "${INST}/fakes/uname" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in -s) echo "${FAKE_OS:-Linux}" ;; -m) echo "${FAKE_ARCH:-x86_64}" ;; esac
+EOF
+cat > "${INST}/fakes/getconf" <<'EOF'
+#!/usr/bin/env bash
+[ -n "${FAKE_GLIBC:-}" ] && echo "glibc ${FAKE_GLIBC}"
+EOF
+# npm: `prefix -g` names FAKE_NPM_PREFIX, and an install puts the fake CLI there.
+cat > "${INST}/fakes/npm" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${INST}/npm-calls"
+case "\$1" in
+  prefix) [ -n "\${FAKE_NPM_PREFIX:-}" ] && echo "\$FAKE_NPM_PREFIX" ;;
+  install) cp "${INST}/pkg/actual" "\${FAKE_NPM_PREFIX}/bin/actual" ;;
+esac
+EOF
+chmod +x "${INST}/fakes/"*
+# The archive's CLI: the harness's fake, and one that can't run here. Each
+# leaves a mark when it runs.
+printf '#!/usr/bin/env bash\necho ran >> "%s/ran"\nexec "%s" "$@"\n' "$INST" "${TESTS_DIR}/bin/actual" > "${INST}/pkg/actual"
+printf '#!/usr/bin/env bash\necho ran >> "%s/ran"\nexit 1\n' "$INST" > "${INST}/pkg/broken"
+chmod +x "${INST}/pkg/actual" "${INST}/pkg/broken"
+tar -czf "${INST}/good.tar.gz" -C "${INST}/pkg" actual
+( cd "${INST}/pkg" && mkdir -p b && cp broken b/actual && tar -czf "${INST}/broken.tar.gz" -C b actual )
+GOOD_SHA=$(sha256sum "${INST}/good.tar.gz" 2>/dev/null || shasum -a 256 "${INST}/good.tar.gz")
+GOOD_SHA=${GOOD_SHA%% *}
+BROKEN_SHA=$(sha256sum "${INST}/broken.tar.gz" 2>/dev/null || shasum -a 256 "${INST}/broken.tar.gz")
+BROKEN_SHA=${BROKEN_SHA%% *}
+# The hooks, with the linux-x64 pin set to $1.
+inst_hooks() {
+  rm -rf "${INST}/hooks"
+  cp -R "$HOOKS_DIR" "${INST}/hooks"
+  cp -R "${HOOKS_DIR}/../.claude-plugin" "${INST}/.claude-plugin"
+  sed -i.bak "s/actual-linux-x64.tar.gz) printf '%s' [0-9a-f]*/actual-linux-x64.tar.gz) printf '%s' $1/" "${INST}/hooks/install-cli.sh"
+}
+# serve ARCHIVE: what the fake GitHub hands out as the linux-x64 archive.
+serve() { rm -f "${INST}/serve/"*; [ -z "${1:-}" ] || cp "${INST}/$1" "${INST}/serve/actual-linux-x64.tar.gz"; }
+# run_install [PATH-ENTRY] [VAR=value ...]: install-cli.sh in a fresh HOME.
+# Sets INST_HOME, INST_OUT and INST_ST. The first argument is put on PATH
+# after the fakes; "local" means the fresh HOME's ~/.local/bin.
+run_install() {
+  local extra="${1:-}"
+  shift
+  INST_HOME=$(mktemp -d "${INST}/home.XXXXXX")
+  rm -f "${INST}/curl-calls" "${INST}/npm-calls" "${INST}/ran"
+  [ "$extra" = local ] && extra="${INST_HOME}/.local/bin"
+  INST_OUT=$(env -u CI -u ACTUAL_CLI_INSTALL -u ACTUAL_HOOK_CACHE_DIR -u XDG_CACHE_HOME HOME="$INST_HOME" \
+    PATH="${INST}/fakes${extra:+:$extra}:/usr/bin:/bin" FAKE_GLIBC=2.41 "$@" bash "${INST}/hooks/install-cli.sh" 2>/dev/null)
+  INST_ST=$?
+}
+leftovers() { find "${INST_HOME}/.local/bin" -name '.actual-install.*' 2>/dev/null | grep -c . ; }
+
+if [ "${EUID:-$(id -u)}" = 0 ]; then
+  echo "  (skipped: the script never installs as root)"
+else
+  inst_hooks "$GOOD_SHA"
+  serve good.tar.gz
+
+  run_install local
+  if [ "$INST_ST" = 0 ] && [ -x "${INST_HOME}/.local/bin/actual" ] && [ "$(leftovers)" = 0 ] \
+     && [ "$INST_OUT" = 'Installed the Actual CLI in ~/.local/bin. It keeps itself up to date.' ] \
+     && grep -q -- "--proto =https --proto-redir =https" "${INST}/curl-calls" \
+     && grep -q "/releases/download/v0.23.0/actual-linux-x64.tar.gz\$" "${INST}/curl-calls" \
+     && ! grep -q "/latest" "${INST}/curl-calls"; then
+    pass "download: the pinned release lands in ~/.local/bin over HTTPS only, and the user hears where"
+  else
+    fail "download install" "st=$INST_ST out=[$INST_OUT] leftovers=$(leftovers) calls=$(cat "${INST}/curl-calls" 2>/dev/null)"
+  fi
+  limit=$(sed -n 's/.*--max-time \([0-9]*\).*/\1/p' "${INST}/curl-calls" | head -1)
+  [ -n "$limit" ] && [ "$limit" -le 15 ] \
+    && pass "download: curl stops within the install budget (${limit}s)" \
+    || fail "download: curl has no time limit within the budget" "$(cat "${INST}/curl-calls")"
+
+  # A second session the same day: the CLI is there, and nothing is said or fetched.
+  env -u CI -u ACTUAL_CLI_INSTALL HOME="$INST_HOME" PATH="${INST}/fakes:/usr/bin:/bin" bash "${INST}/hooks/install-cli.sh" > "${INST}/again" 2>&1
+  st=$?
+  [ "$st" = 2 ] && [ ! -s "${INST}/again" ] \
+    && pass "an installed CLI in ~/.local/bin: silent, exit 2" \
+    || fail "a second run after an install" "st=$st out=$(cat "${INST}/again")"
+
+  run_install ""
+  case "$INST_OUT" in
+    *"To run actual in your own terminal, add ~/.local/bin to your PATH.") [ "$INST_ST" = 0 ] && ok=1 || ok="" ;;
+    *) ok="" ;;
+  esac
+  [ -n "$ok" ] && [ -x "${INST_HOME}/.local/bin/actual" ] && ! grep -q '^install' "${INST}/npm-calls" 2>/dev/null \
+    && pass "~/.local/bin off PATH and no usable npm: installs there and tells the user to add it to PATH" \
+    || fail "off-PATH download" "st=$INST_ST out=[$INST_OUT]"
+
+  # npm whose global bin is on PATH and writable: npm, and no download.
+  NPM_PREFIX="${INST}/npm-prefix"
+  rm -rf "$NPM_PREFIX"; mkdir -p "${NPM_PREFIX}/bin" "${NPM_PREFIX}/lib/node_modules"
+  run_install "${NPM_PREFIX}/bin" FAKE_NPM_PREFIX="$NPM_PREFIX"
+  [ "$INST_ST" = 0 ] && [ "$INST_OUT" = "Installed the Actual CLI with npm. It keeps itself up to date." ] \
+    && grep -q '^install -g .*@actualai/actual$' "${INST}/npm-calls" && [ ! -e "${INST}/curl-calls" ] \
+    && pass "npm: used when its global bin is on PATH and ~/.local/bin isn't, with no download" \
+    || fail "npm install" "st=$INST_ST out=[$INST_OUT] npm=$(cat "${INST}/npm-calls" 2>/dev/null) curl=$(cat "${INST}/curl-calls" 2>/dev/null)"
+  # The same npm with a prefix the user can't write: the download instead.
+  rm -f "${NPM_PREFIX}/bin/actual"
+  chmod a-w "${NPM_PREFIX}/lib/node_modules"
+  run_install "${NPM_PREFIX}/bin" FAKE_NPM_PREFIX="$NPM_PREFIX"
+  chmod u+w "${NPM_PREFIX}/lib/node_modules"
+  [ "$INST_ST" = 0 ] && ! grep -q '^install' "${INST}/npm-calls" && [ -x "${INST_HOME}/.local/bin/actual" ] \
+    && pass "npm whose prefix needs sudo: the download instead" \
+    || fail "npm with a read-only prefix" "st=$INST_ST out=[$INST_OUT] npm=$(cat "${INST}/npm-calls" 2>/dev/null)"
+
+  # An archive and checksum that agree with each other, but not with the pin:
+  # someone who can write the release page. Nothing runs, nothing lands.
+  inst_hooks "$BROKEN_SHA"
+  serve good.tar.gz
+  run_install local
+  [ "$INST_ST" = 1 ] && [ ! -e "${INST_HOME}/.local/bin/actual" ] && [ ! -e "${INST}/ran" ] && [ "$(leftovers)" = 0 ] \
+    && [ "$INST_OUT" = "Actual couldn't install its CLI: the download isn't the release Actual signed. Install it with \"brew install actual-software/actual/actual\" or \"npm install -g @actualai/actual\"." ] \
+    && pass "an archive that isn't the pinned one is never run or installed" \
+    || fail "a swapped archive" "st=$INST_ST out=[$INST_OUT] ran=$([ -e "${INST}/ran" ] && echo yes)"
+
+  # The pinned archive, but its CLI can't run here: nothing lands, so the next try can.
+  serve broken.tar.gz
+  run_install local
+  [ "$INST_ST" = 1 ] && [ ! -e "${INST_HOME}/.local/bin/actual" ] && [ "$(leftovers)" = 0 ] \
+    && pass "a CLI that doesn't run here is not installed" \
+    || fail "a broken archive" "st=$INST_ST out=[$INST_OUT]"
+
+  serve ""
+  run_install local
+  [ "$INST_ST" = 1 ] && [ ! -e "${INST_HOME}/.local/bin/actual" ] \
+    && [ "${INST_OUT#Actual couldn\'t install its CLI: the download didn\'t finish.}" != "$INST_OUT" ] \
+    && pass "a failed download: exit 1, and the user hears how to install it by hand" \
+    || fail "a failed download" "st=$INST_ST out=[$INST_OUT]"
+
+  # Systems with no build: exit 3, said without an install command, and no download.
+  inst_hooks "$GOOD_SHA"
+  serve good.tar.gz
+  for sys in "FAKE_GLIBC=2.35|this Linux has 2.35" "FAKE_GLIBC=|uses glibc 2.39" "FAKE_OS=MINGW64_NT-10.0|WSL 2" "FAKE_ARCH=riscv64|x64 and arm64"; do
+    run_install local "${sys%%|*}"
+    case "$INST_OUT" in
+      *"${sys#*|}"*) said=1 ;;
+      *) said="" ;;
+    esac
+    [ "$INST_ST" = 3 ] && [ -n "$said" ] && [ ! -e "${INST}/curl-calls" ] && [ "${INST_OUT#*npm install}" = "$INST_OUT" ] \
+      && pass "no build for ${sys%%|*}: exit 3, names what to do instead, downloads nothing" \
+      || fail "no build for ${sys%%|*}" "st=$INST_ST out=[$INST_OUT]"
+  done
+
+  # Silent skips: the off switch, CI, and a try in the last day.
+  for skip in ACTUAL_CLI_INSTALL=off CI=true; do
+    run_install local "$skip"
+    [ "$INST_ST" = 2 ] && [ -z "$INST_OUT" ] && [ ! -e "${INST}/curl-calls" ] \
+      && pass "${skip}: silent, exit 2" || fail "${skip} did not skip" "st=$INST_ST out=[$INST_OUT]"
+  done
+  run_install local
+  rm -f "${INST_HOME}/.local/bin/actual" "${INST}/curl-calls"
+  env -u CI -u ACTUAL_CLI_INSTALL HOME="$INST_HOME" PATH="${INST}/fakes:${INST_HOME}/.local/bin:/usr/bin:/bin" FAKE_GLIBC=2.41 \
+    bash "${INST}/hooks/install-cli.sh" > "${INST}/again" 2>&1
+  st=$?
+  [ "$st" = 2 ] && [ ! -s "${INST}/again" ] && [ ! -e "${INST}/curl-calls" ] \
+    && pass "a try in the last day: silent, exit 2" || fail "the daily stamp" "st=$st out=$(cat "${INST}/again")"
+
+  # --- preflight.sh around it ---
+  # pf_install REPO [VAR=value ...]: a Claude Code session start with no CLI.
+  pf_install() {
+    local repo="$1"
+    shift
+    INST_HOME=$(mktemp -d "${INST}/home.XXXXXX")
+    ( cd "$repo" && env "${HOOK_ENV_UNSET[@]}" -u CI -u ACTUAL_CLI_INSTALL HOME="$INST_HOME" \
+        PATH="${INST}/fakes:/usr/bin:/bin" FAKE_GLIBC=2.41 CLAUDE_PROJECT_DIR="$repo" \
+        CLAUDE_ENV_FILE="${INST_HOME}/env" "$@" \
+        bash "${INST}/hooks/preflight.sh" < "${RESOLVED}/sessionstart-startup.json" > "${WORK}/out" 2>/dev/null )
+  }
+  OFF_PATH_NOTE='Installed the Actual CLI in ~/.local/bin. It keeps itself up to date. To run actual in your own terminal, add ~/.local/bin to your PATH.'
+  pf_install "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow
+  ctx=$(session_context)
+  msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+  agent_path=$(env -i HOME="$INST_HOME" PATH=/usr/bin:/bin bash -c '. "$1" && command -v actual' _ "${INST_HOME}/env")
+  [ "$msg" = "$OFF_PATH_NOTE" ] && [ "${ctx#*governance is active}" != "$ctx" ] \
+    && [ "$agent_path" = "${INST_HOME}/.local/bin/actual" ] \
+    && pass "preflight: installs off PATH, governs this session, tells the user, and puts actual on the agent's PATH" \
+    || fail "preflight with an install" "msg=[$msg] ctx=[$ctx] agent=[$agent_path] out=$(cat "${WORK}/out")"
+
+  pf_install "$REPO_NO_RULES" ACTUAL_TEST_MODE=allow
+  [ "$(jq -r '.systemMessage // ""' < "${WORK}/out")" = "$OFF_PATH_NOTE" ] \
+    && pass "preflight without rules: the user hears about the install" \
+    || fail "preflight without rules, installed" "out=$(cat "${WORK}/out")"
+
+  serve ""
+  pf_install "$REPO_WITH_RULES"
+  msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+  [ "$msg" = "Actual couldn't install its CLI: the download didn't finish. Install it with \"brew install actual-software/actual/actual\" or \"npm install -g @actualai/actual\". To work here without Actual for now, start your agent with ACTUAL_HOOKS=off. ${GATE_ASK_AGENT}" ] \
+    && pass "preflight with rules, install failed: why, how by hand, the off switch, and that the agent can help" \
+    || fail "preflight with rules, failed install" "msg=[$msg]"
+
+  pf_install "$REPO_WITH_RULES" FAKE_OS=MINGW64_NT-10.0
+  msg=$(jq -r '.systemMessage // ""' < "${WORK}/out" 2>/dev/null)
+  case "$msg" in
+    "Actual couldn't install its CLI: it runs only on macOS and Linux. On Windows, run your agent in WSL 2. "*"ACTUAL_HOOKS=off.") pass "preflight with rules, no build here: no promise that the agent can fix it" ;;
+    *) fail "preflight with rules, no build" "msg=[$msg]" ;;
+  esac
+  pf_install "$REPO_NO_RULES" FAKE_OS=MINGW64_NT-10.0
+  [ ! -s "${WORK}/out" ] \
+    && pass "preflight without rules, no build here: silent, as before" \
+    || fail "preflight without rules, no build" "out=$(cat "${WORK}/out")"
+
+  # A later session: the CLI sits in ~/.local/bin, off PATH. Every hook finds
+  # it, and the session's own commands get it too.
+  serve good.tar.gz
+  pf_install "$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow
+  rm -f "${INST_HOME}/env" "${INST}/curl-calls"
+  ( cd "$REPO_WITH_RULES" && env "${HOOK_ENV_UNSET[@]}" -u CI -u ACTUAL_CLI_INSTALL HOME="$INST_HOME" \
+      PATH="${INST}/fakes:/usr/bin:/bin" CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" CLAUDE_ENV_FILE="${INST_HOME}/env" ACTUAL_TEST_MODE=allow \
+      bash "${INST}/hooks/preflight.sh" < "${RESOLVED}/sessionstart-startup.json" > "${WORK}/out" 2>/dev/null )
+  ctx=$(session_context)
+  agent_path=$(env -i HOME="$INST_HOME" PATH=/usr/bin:/bin bash -c '. "$1" && command -v actual' _ "${INST_HOME}/env" 2>/dev/null)
+  prompt=$(cd "$REPO_WITH_RULES" && env "${HOOK_ENV_UNSET[@]}" -u CI HOME="$INST_HOME" PATH="${INST}/fakes:/usr/bin:/bin" \
+      CLAUDE_PROJECT_DIR="$REPO_WITH_RULES" ACTUAL_TEST_MODE=allow bash "${INST}/hooks/turn-start.sh" < "${RESOLVED}/userpromptsubmit-turn.json" 2>/dev/null)
+  [ "${ctx#*governance is active}" != "$ctx" ] && [ "$(jq -r '.systemMessage // ""' < "${WORK}/out")" = "" ] \
+    && [ "$agent_path" = "${INST_HOME}/.local/bin/actual" ] && [ ! -e "${INST}/curl-calls" ] \
+    && [ "${prompt#*not running}" = "$prompt" ] \
+    && pass "a later session: the hooks and the agent's commands find the CLI in ~/.local/bin off PATH" \
+    || fail "a later session with the CLI in ~/.local/bin" "ctx=[$ctx] agent=[$agent_path] prompt=[$prompt] out=$(cat "${WORK}/out")"
+
+  # npm that fails: said once, as a command to run for the reason.
+  rm -f "${NPM_PREFIX}/bin/actual"
+  printf '#!/usr/bin/env bash\n[ "$1" = prefix ] && echo "$FAKE_NPM_PREFIX"\n[ "$1" = install ] && exit 1\nexit 0\n' > "${INST}/fakes/npm-fail"
+  mkdir -p "${INST}/npmfail" && cp "${INST}/fakes/"{curl,uname,getconf} "${INST}/npmfail/" && mv "${INST}/fakes/npm-fail" "${INST}/npmfail/npm" && chmod +x "${INST}/npmfail/npm"
+  INST_HOME=$(mktemp -d "${INST}/home.XXXXXX")
+  out=$(env -u CI -u ACTUAL_CLI_INSTALL HOME="$INST_HOME" PATH="${INST}/npmfail:${NPM_PREFIX}/bin:/usr/bin:/bin" FAKE_NPM_PREFIX="$NPM_PREFIX" FAKE_GLIBC=2.41 \
+      bash "${INST}/hooks/install-cli.sh" 2>/dev/null)
+  st=$?
+  [ "$st" = 1 ] && [ "$out" = "Actual couldn't install its CLI: npm couldn't install it. Run \"npm install -g @actualai/actual\" in your terminal to see why, or install it with \"brew install actual-software/actual/actual\"." ] \
+    && pass "npm that fails: exit 1, and the user hears what to run to see why" \
+    || fail "a failing npm" "st=$st out=[$out]"
+
+  # An npm that never returns is stopped, with all it started, at the budget.
+  sed -i.bak 's/^INSTALL_BUDGET=.*/INSTALL_BUDGET=2/' "${INST}/hooks/install-cli.sh"
+  printf '#!/usr/bin/env bash\n[ "$1" = prefix ] && { echo "$FAKE_NPM_PREFIX"; exit 0; }\nsleep 30 & sleep 30\n' > "${INST}/npmfail/npm"
+  INST_HOME=$(mktemp -d "${INST}/home.XXXXXX")
+  start=$SECONDS
+  env -u CI -u ACTUAL_CLI_INSTALL HOME="$INST_HOME" PATH="${INST}/npmfail:${NPM_PREFIX}/bin:/usr/bin:/bin" FAKE_NPM_PREFIX="$NPM_PREFIX" FAKE_GLIBC=2.41 \
+    bash "${INST}/hooks/install-cli.sh" >/dev/null 2>&1
+  st=$? took=$((SECONDS - start))
+  left=$(pgrep -f "^sleep 30$" | grep -c .)
+  [ "$st" = 1 ] && [ "$took" -le 4 ] && [ "$left" = 0 ] \
+    && pass "an npm that hangs is stopped at the budget, with nothing left running" \
+    || fail "a hung npm" "st=$st took=${took}s left=$left"
+  inst_hooks "$GOOD_SHA"
+  serve good.tar.gz
+fi
+
+# The real pin: a release at or above the plugin's minimum, and a hash for each
+# of the four archives.
+pin=$(sed -n 's/^CLI_TAG=v//p' "${HOOKS_DIR}/install-cli.sh")
+min=$( . "${HOOKS_DIR}/lib/bootstrap.sh" && echo "$MIN_CLI_VERSION" )
+hashes=$(grep -cE "actual-(darwin|linux)-(arm64|x64)\.tar\.gz\) printf '%s' [0-9a-f]{64} ;;" "${HOOKS_DIR}/install-cli.sh")
+budget=$(sed -n 's/^INSTALL_BUDGET=//p' "${HOOKS_DIR}/install-cli.sh")
+read -r refresh_limit call_limit <<<"$( . "${HOOKS_DIR}/lib/bootstrap.sh" && echo "$ADR_REFRESH_TURN_LIMIT $CLI_CALL_TIMEOUT" )"
+[ -n "$pin" ] && ( . "${HOOKS_DIR}/lib/bootstrap.sh" && ! version_older_than "$pin" "$MIN_CLI_VERSION" ) && [ "$hashes" = 4 ] \
+  && pass "install-cli.sh pins actual ${pin} (minimum ${min}) with a hash for each archive" \
+  || fail "install-cli.sh's pin" "pin=$pin min=$min hashes=$hashes"
+[ $(( budget + refresh_limit + call_limit + 3 )) -le "$(jq '.hooks.SessionStart[0].hooks[0].timeout' "${HOOKS_DIR}/hooks.json")" ] \
+  && pass "the install budget (${budget}s) leaves the rest of the session start room in its timeout" \
+  || fail "the install budget does not fit the SessionStart timeout" "budget=$budget"
+
+# install-cli.sh stands alone, so it keeps its own copy of the folders the
+# hooks look in.
+want_dirs=$( . "${HOOKS_DIR}/lib/bootstrap.sh" && printf '%s' "${ACTUAL_FALLBACK_DIRS#"${HOME:-}"/.local/bin }" )
+grep -qF "for dir in \"\$INSTALL_DIR\" ${want_dirs}; do" "${HOOKS_DIR}/install-cli.sh" \
+  && pass "install-cli.sh skips the same folders the hooks find actual in" \
+  || fail "install-cli.sh's folders differ from ACTUAL_FALLBACK_DIRS" "$want_dirs"
+
+# install-cli.sh stands alone, so it keeps its own copy of the install commands.
+by_hand=$(sed -n "s/^BY_HAND='\(.*\)'$/\1/p" "${HOOKS_DIR}/install-cli.sh")
+[ "$by_hand" = "$( . "${HOOKS_DIR}/lib/bootstrap.sh" && install_advice )." ] \
+  && pass "install-cli.sh names the same install commands as install_advice" \
+  || fail "install-cli.sh's install commands differ from install_advice" "$by_hand"
+
+[ ! -e "${WORK}/net-calls" ] \
+  && pass "no hook run reached the network" \
+  || fail "a hook run called curl or npm" "$(cat "${WORK}/net-calls")"
 
 echo
 echo "=== Summary ==="

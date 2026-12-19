@@ -94,8 +94,10 @@ check_env_var "ACTUAL_API_URL"
 # off or approves for the user (- for none)|what it controls. accepts is on-off, off (only
 # "off" does anything; "on" is the same as unset), count (whole number), score
 # (decimal number) or path. Keep it in step with hooks/lib/bootstrap.sh,
-# hooks/rules-brief.sh and hooks/register.js, which read these variables.
+# hooks/rules-brief.sh, hooks/install-cli.sh and hooks/register.js, which read
+# these variables.
 PLUGIN_SWITCHES='ACTUAL_HOOKS|on-off|on|allHooks|off|all of the plugin'"'"'s hooks, both checks included
+ACTUAL_CLI_INSTALL|off|on|-|-|installing the CLI when a session starts without it
 ACTUAL_PLAN_GATE|off|on|-|off|all of the plugin'"'"'s hooks (old name for ACTUAL_HOOKS)
 ACTUAL_PLAN_CHECK|on-off|on|planCheck|off|the plan check
 ACTUAL_IMPL_CHECK|on-off|on|implCheck|off|the check of each turn'"'"'s changes

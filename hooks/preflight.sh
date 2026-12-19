@@ -11,6 +11,9 @@
 # writes from hooks/codex-user-hooks.json, pointed at its own copy of the
 # plugin, so an update never asks the user to trust them again.
 #
+# A session that starts with no CLI then installs it (install-cli.sh) and
+# tells the user what happened; see below.
+#
 # The CLI's ADR refresh runs next, as in every hook but session-end.sh
 # (lib/bootstrap.sh, adr_refresh_step), and this hook hands the agent its news,
 # any news the other hooks kept, and the problems a person can act on. On
@@ -63,6 +66,25 @@ if have_actual && is_session_startup "$envelope"; then
   run_actual_within "$UPDATE_CALL_TIMEOUT" /dev/null update --auto --agent "$host" --budget 20 >/dev/null
 fi
 
+# A session that starts with no CLI installs it (install-cli.sh, at most one
+# try a day), and the user reads what happened: where it went, or why it
+# couldn't and how to install it by hand. Status 2 is silence.
+install_note=""
+install_status=2
+if ! have_actual && is_session_startup "$envelope"; then
+  install_note=$(bash "${SCRIPT_DIR}/install-cli.sh")
+  install_status=$?
+  use_actual_off_path
+fi
+# A CLI the hooks find only off PATH (use_actual_off_path) goes on the
+# PATH of the session's own commands too, through Claude Code's
+# CLAUDE_ENV_FILE, so the agent's `actual` answers and the skills don't
+# install a second copy.
+if [ -n "$CLI_DIR_ADDED" ] && [ -n "${CLAUDE_ENV_FILE:-}" ]; then
+  # shellcheck disable=SC2016 # $PATH is expanded by the session's shell
+  printf 'export PATH="$PATH":%q\n' "$CLI_DIR_ADDED" >>"$CLAUDE_ENV_FILE" 2>/dev/null
+fi
+
 # The refresh runs before the count, so the count below takes in any rule file it just
 # wrote. `recheck` asks a CLI again that the cache says has no refresh, once a
 # session, as the version is read afresh below.
@@ -92,16 +114,31 @@ if [ "$count" -eq 0 ]; then
     fi
   fi
   if [ -n "$notice" ] || [ -n "$news" ]; then
-    emit_sessionstart_context "$notice" "$news"
+    [ "$install_status" -eq 3 ] && install_note=""
+    emit_sessionstart_context "$notice" "$news" "$install_note"
+  elif [ -n "$install_note" ] && [ "$install_status" -ne 3 ]; then
+    # A system with no build (status 3) hears it only where rules need the
+    # CLI: elsewhere nothing would change, every day.
+    emit_stop_notice "$install_note"
   fi
   exit 0
 fi
 
 # The block is shown to the user, and the refresh's news waits on disk for the
-# next hook that can hand it to the agent.
+# next hook that can hand it to the agent. An install that just failed says
+# why in place of the generic missing-CLI text; on a system with no build
+# (status 3) the agent can't fix it either, so that advice is left out.
 if block=$(cli_block_message "$dir" refresh); then
   adr_refresh_keep_news
-  emit_version_block SessionStart "${block} ${ASK_AGENT_ADVICE}"
+  if ! have_actual && [ "$install_status" -eq 1 ]; then
+    block="${install_note} ${OFF_SWITCH_ADVICE} ${ASK_AGENT_ADVICE}"
+  elif ! have_actual && [ "$install_status" -eq 3 ]; then
+    block="${install_note} ${OFF_SWITCH_ADVICE}"
+  else
+    [ "$install_status" -eq 0 ] && block="${install_note} ${block}"
+    block="${block} ${ASK_AGENT_ADVICE}"
+  fi
+  emit_version_block SessionStart "$block"
   exit 0
 fi
 notice_due && plugin_notice=$(plugin_update_notice "$host")
@@ -150,4 +187,5 @@ else
   fi
   msg="${lead}: ${count} rule file(s) in ${dir} will be checked against ${checked}. Set ACTUAL_HOOKS=off to disable."
 fi
+shown="${install_note}${install_note:+${shown:+ }}${shown}"
 emit_sessionstart_context "$msg" "$(join_escaped "$(adr_refresh_news problems)" "$plugin_notice")" "${shown:-}"

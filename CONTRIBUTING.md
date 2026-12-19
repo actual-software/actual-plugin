@@ -50,6 +50,8 @@ Any code owner can release the plugin, whenever `## [Unreleased]` holds changes 
 
 Raise `version` to the same number in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) and [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), since the hook scripts are shared and the hook harness fails when they differ. Move the lines under `## [Unreleased]` to a heading for the new version, `## [X.Y.Z] - YYYY-MM-DD`, dated the day it merges. Title it `chore(release): release X.Y.Z`. Before you merge, check that a published Actual CLI release reaches every minimum CLI version its lines name.
 
+If the Actual CLI's minimum supported version, or `MIN_CLI_VERSION` in `hooks/lib/bootstrap.sh`, has passed the release `hooks/install-cli.sh` installs (`CLI_TAG`), move `CLI_TAG` and its four archive hashes to a newer release, checked with the `minisign` command in that file's comment.
+
 Raise the minor number when the release adds something new, such as a hook, a mod feature or a skill capability; 1.3.0 added the implementation gate. A release of fixes and changes to what already exists raises the patch number, the way 1.4.1 stopped `turn-start.sh` running on a CLI too old for it.
 
 Merging it tags the commit and publishes a GitHub Release, as [Tags and GitHub Releases](#tags-and-github-releases) describes. Nobody installs it yet.
