@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- adr-bootstrap no longer tells you a repository has no ADRs when they sit under `docs/` in a folder its list doesn't name. Step 1 now also checks `docs/decision-records/`, and when no listed folder holds an ADR, it searches the rest of `docs/` (leaving out `docs/adr/`, `docs/adr/drafts/` and `docs/adr-archive/`) for files with Status, Context and Decision headings or MADR's front matter, and offers what it finds in step 1's question. Before, those ADRs went unseen and the skill went straight to offering a new foundation set, which could duplicate the decisions already written. Thanks @sairam-prasad (#212). See [adr-bootstrap](https://docs.actual.ai/plugin/skills/adr-bootstrap#adrs-in-another-format)
+
 ## [3.8.0] - 2026-12-18
 
 ### Added
