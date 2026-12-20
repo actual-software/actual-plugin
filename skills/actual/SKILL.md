@@ -534,6 +534,15 @@ distinction is applied.
 
 ### Environment variables
 
+Six switches can also live in the CLI's config, for every agent at once and
+for agents with no settings form, such as Amp: `actual config set hooks.enabled false`,
+and likewise `hooks.plan_check`, `hooks.impl_check`, `hooks.brief_reads`,
+`hooks.brief_writes` and `hooks.unattended` (`true` turns unattended mode on). An
+`ACTUAL_*` variable below wins over the config either way. `false` in the config
+switches a check off even where a `/plugin` row says on, and a row saved as off
+still counts where the config says on. A hook that can't run the CLI only reads
+the variables.
+
 | Variable | Effect |
 |----------|--------|
 | `ACTUAL_HOOKS=off` (or its old name, `ACTUAL_PLAN_GATE=off`) | Disable all of this plugin's governance hooks (every `actual-hook.sh` kind), including the blocks when the CLI can't run and the session-start update, and with them the ADR refresh step. The `allHooks` row under `/plugin` does the same; `ACTUAL_HOOKS=on` forces them on over the row. The mod's session-summary band is hidden too |
