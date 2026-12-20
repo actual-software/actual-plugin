@@ -41,7 +41,7 @@ function ampOverride(reason: string, session: string, repo: string): string {
 	const start = reason.lastIndexOf(OVERRIDE_START)
 	const end = start < 0 ? -1 : reason.indexOf(OVERRIDE_END, start)
 	if (end < 0) return reason
-	const sentence = `Tell the user they can override a rule by running \`cd ${repo} && actual check-override --session ${session}\` in an ordinary terminal ${OVERRIDE_END}`
+	const sentence = `Tell the user they can override a rule by running \`cd ${repo} && actual check-override --session ${session} --rule <doc-slug>::<rule-id>\` in an ordinary terminal ${OVERRIDE_END}`
 	return reason.slice(0, start) + sentence + reason.slice(end + OVERRIDE_END.length)
 }
 
@@ -85,19 +85,27 @@ export default function (amp: PluginAPI) {
 
 	amp.on('agent.start', async (event) => {
 		const thread = event.thread.id
-		if (!event.message.startsWith(FOLLOW_UP)) followUps.delete(thread)
+		// The follow-up continues the turn it answers, as a Stop block does in
+		// Claude Code: a turn_start here would open a new turn, and the CLI
+		// would no longer accept the answer the follow-up asks for.
+		if (event.message.startsWith(FOLLOW_UP)) return
+		followUps.delete(thread)
 		const repo = await governed(root)
 		if (!repo) return
 		const first = !started.has(thread)
 		started.add(thread)
 		const said: string[] = []
-		if (first) {
-			const start = await hook('session_start', repo, { session_id: session(thread), source: 'startup' })
-			if (start.context) said.push(start.context)
-			if (!start.checked && start.reason) said.push(`Actual governance is not running in this repository. Tell the user: ${start.reason}`)
-		}
+		const start = first ? await hook('session_start', repo, { session_id: session(thread), source: 'startup' }) : null
+		if (start?.context) said.push(start.context)
 		const turn = await hook('turn_start', repo, { session_id: session(thread), prompt: event.message })
 		if (turn.context) said.push(turn.context)
+		// Every turn, not only the first: the CLI can go missing mid-session,
+		// and the agent would otherwise write through the shell instead.
+		const reason = turn.checked ? (start && !start.checked ? start.reason : undefined) : turn.reason
+		if (reason)
+			said.push(
+				`Actual governance is not running in this repository: until the actual CLI works again, edits are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: ${reason}`,
+			)
 		return said.length ? { message: { content: said.join('\n\n') } } : undefined
 	})
 
@@ -131,6 +139,17 @@ export default function (amp: PluginAPI) {
 			const a = await hook('after_tool', repo, { session_id: session(event.thread.id), tool_kind: 'read', files: [file] })
 			if (a.context) briefs.push(a.context.trim())
 		}
+		// Amp's agents often read with a shell command (cat, head, sed -n); the
+		// CLI finds the files a plain read names.
+		const shell = amp.helpers.shellCommandFromToolCall(event as any)
+		if (shell?.command) {
+			const dir = shell.dir ? abs(shell.dir) : root
+			const repo = await governed(dir)
+			if (repo) {
+				const a = await hook('after_tool', repo, { session_id: session(event.thread.id), cwd: dir, tool_kind: 'shell', command: shell.command })
+				if (a.context) briefs.push(a.context.trim())
+			}
+		}
 		if (!briefs.length) return
 		const appended = `${text}\n\n<actual-rules note="Architecture rules committed in .actual/rules/ that govern this file. Follow them; the turn's diff is checked against them when it ends.">\n${briefs.join('\n\n')}\n</actual-rules>`
 		return { status: 'done', output: typeof out === 'string' ? appended : { ...out, output: appended } }
@@ -138,8 +157,13 @@ export default function (amp: PluginAPI) {
 
 	amp.on('agent.end', async (event, ctx) => {
 		if (event.status !== 'done') return
-		// Every repository the turn wrote to or ran a command in.
+		// The workspace's repository, whose turns agent.start opened, and every
+		// repository the turn wrote to or ran a command in. The workspace's is
+		// checked even after a turn with no tool calls: changes made outside the
+		// agent, such as in a terminal, are still the turn's to answer for.
 		const repos = new Set<string>()
+		const home = await governed(root)
+		if (home) repos.add(home)
 		for (const c of amp.helpers.toolCallsInMessages(event.messages) as any[]) {
 			const call = c.call ?? c
 			const paths = (amp.helpers.filesModifiedByToolCall(call) ?? []).map((u) => amp.helpers.filePathFromURI(u))
