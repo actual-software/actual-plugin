@@ -66,11 +66,26 @@ async function cliEnv($, options) {
   return env;
 }
 
+// The CLI as hooks/actual-hook.sh finds it: `actual` when a PATH folder holds
+// it, else the first folder installers put it in that does. Claude Code's
+// PATH, which a spawn gets, can lack ~/.local/bin, where the plugin installs it.
+async function cliCommand($) {
+  const has = async dir => Boolean(dir) && (await $.fs.exists(`${dir}/actual`).catch(() => false));
+  for (const dir of String((await $.env.get('PATH')) ?? '').split(':')) {
+    if (await has(dir)) return 'actual';
+  }
+  const home = await $.env.get('HOME');
+  for (const dir of [home ? `${home}/.local/bin` : '', '/opt/homebrew/bin', '/usr/local/bin']) {
+    if (await has(dir)) return `${dir}/actual`;
+  }
+  return 'actual';
+}
+
 // One CLI call: its parsed JSON, or null for no answer, a failure or junk.
 async function cli($, options, argv, { stdin, timeoutMs = SPAWN_TIMEOUT_MS } = {}) {
   try {
     const cwd = (await $.session.cwd()) || (await $.session.root());
-    const run = await $.process.run(['actual', ...argv], {
+    const run = await $.process.run([await cliCommand($), ...argv], {
       cwd,
       stdin,
       timeoutMs,
@@ -289,10 +304,13 @@ export function register(on, options = {}) {
     return next(e);
   });
 
-  // Every later start in this process: /clear, compaction, resume and fork.
+  // Every start once its hook has run, which on a machine without the CLI
+  // installs it, so the band doesn't wait for the first turn to end. At
+  // startup the reading above may already have shown it.
   on('classic.SessionStart', async ($, e, next) => {
-    if (e.source !== 'startup') void refreshCount($, options);
-    return next(e);
+    const r = await next(e);
+    void refreshCount($, options);
+    return r;
   });
 
   // The brief hook records what it briefed and the folders a read reached,
