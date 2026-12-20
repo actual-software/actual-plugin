@@ -773,7 +773,7 @@ repo.
   override, a second question asks why, and the choice becomes the override's
   code: the check misread the change (`misread`), the ADR doesn't apply here
   (`not-here`), the ADR is wrong (`adr-wrong`), or it is out of date
-  (`adr-outdated`). The user types `accepted` under "Type something." when the block is
+  (`adr-outdated`). The user types `accepted` under "Type something else" when the block is
   right and they are going ahead anyway; anything else typed there is kept as
   the reason, which actual 0.14.0 or later stores with the code `other` and
   may send to Actual with anything that looks like a secret removed, so the
