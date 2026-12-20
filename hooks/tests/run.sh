@@ -266,7 +266,7 @@ stub "${BIN}/actual" 'echo "error: unrecognized subcommand hook" >&2; exit 2'
 st=$(ah before_tool edit "$BIN" "$WITH_RULES")
 reason=$(out .hookSpecificOutput.permissionDecisionReason)
 st2=$(ah after_tool read "$BIN" "$WITH_RULES")
-if agent_told "$reason" 'needs a newer actual CLI' && silent "$st2"; then
+if agent_told "$reason" 'needs actual CLI 0.25.0 or later' && silent "$st2"; then
   pass "a CLI too old for actual hook: an edit is denied, a read stays silent"
 else
   fail "old CLI handled wrongly" "reason=$reason out=$(cat "${WORK}/out")"
@@ -278,7 +278,7 @@ old_kind=$(out .reason)
 stub "${BIN}/actual" 'echo "thread '"'"'main'"'"' panicked at src/x.rs:1:1:" >&2; echo "boom" >&2; exit 101'
 st=$(ah turn_end stop "$BIN" "$WITH_RULES")
 crash=$(out .reason)
-if [[ $old_kind == *'needs a newer actual CLI'* ]] && [ "$(out .decision)" = block ] \
+if [[ $old_kind == *'needs actual CLI 0.25.0 or later'* ]] && [ "$(out .decision)" = block ] \
    && agent_told "$crash" 'The actual CLI failed while running this hook (exit 101: boom).' \
    && [[ $crash == *'actual report-bug --summary'*'--exit-code 101'* ]] && [[ $crash != *newer* ]]; then
   pass "a CLI that crashes still holds the turn, and says it failed rather than that it is too old"

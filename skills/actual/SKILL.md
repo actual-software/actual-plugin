@@ -728,7 +728,7 @@ Every other kind stays silent: reads, the report-use allow, the plan approval, t
 session line and `SessionEnd`. The messages:
 
 - Missing: `Actual can't find the actual CLI. Install it with "brew install actual-software/actual/actual" or "npm install -g @actualai/actual".`
-- Too old for the hook kind or a flag the plugin passes (the CLI's parser says so, exit 2): `This Actual plugin needs a newer actual CLI. Upgrade it the way you installed it, with "brew update && brew upgrade actual-software/actual/actual" or "npm install -g @actualai/actual@latest", then try again.`
+- Too old for the hook kind or a flag the plugin passes (the CLI's parser says so, exit 2): `This Actual plugin needs actual CLI 0.25.0 or later. Upgrade it the way you installed it, with "brew update && brew upgrade actual-software/actual/actual" or "npm install -g @actualai/actual@latest", then try again.`
 - Failing for any other reason, such as a crash: `The actual CLI failed while running this hook (exit <code>: <its last error line>).`, followed by the `actual report-bug` command that reports it. Offer to run it; it shows the report and sends it only with `--send`.
 - Refused (exit 78): the CLI's own line from stderr.
 - Each ends with `To work here without Actual for now, start your agent with ACTUAL_HOOKS=off.`
