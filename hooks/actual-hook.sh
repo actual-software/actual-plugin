@@ -51,12 +51,18 @@ if [ -n "$cli" ]; then
     [ -n "$reply" ] && printf '%s\n' "$reply"
     exit 0
   fi
-  case "$status" in
+  said=$(grep -v '^[[:space:]]*$' "$err" | grep -v '^[[:space:]]*\(tip:\|Usage:\|For more information\)' | tail -n 1 | tr -d '[:cntrl:]' | cut -c1-300)
+  if [ "$status" -eq 78 ]; then
     # actual refused this plugin's version, or itself, and says why.
-    78) refused=1; problem=$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | cut -c1-300) ;;
-    *) problem='This Actual plugin needs a newer actual CLI. Upgrade it the way you installed it, with "brew update && brew upgrade actual-software/actual/actual" or "npm install -g @actualai/actual@latest", then try again.' ;;
-  esac
-  [ -n "$problem" ] || problem='The actual CLI refused to run with this Actual plugin. Run "actual self-update" and "actual plugin update", then start a new session.'
+    refused=1
+    problem=${said:-'The actual CLI refused to run with this Actual plugin. Run "actual self-update" and "actual plugin update", then start a new session.'}
+  elif [ "$status" -eq 2 ] && grep -qE "^error: (unrecognized subcommand|invalid value|unexpected argument)" "$err"; then
+    # The CLI's parser doesn't know the kind or a flag this plugin passes.
+    problem='This Actual plugin needs a newer actual CLI. Upgrade it the way you installed it, with "brew update && brew upgrade actual-software/actual/actual" or "npm install -g @actualai/actual@latest", then try again.'
+  else
+    # Anything else is a failure, not an old CLI: say so, and how to report it.
+    problem="The actual CLI failed while running this hook (exit ${status}${said:+: ${said}}). To tell Actual, run actual report-bug --summary \"actual hook ${kind} failed\" --command \"hook ${kind}\" --exit-code ${status}, which shows the report and sends it only with --send."
+  fi
 else
   problem='Actual can'"'"'t find the actual CLI. Install it with "brew install actual-software/actual/actual" or "npm install -g @actualai/actual".'
 fi
