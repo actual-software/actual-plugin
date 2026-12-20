@@ -152,7 +152,9 @@ export default function (amp: PluginAPI) {
 	amp.on('tool.result', async (event) => {
 		if (event.status !== 'done') return void editBriefs.delete(event.toolUseID)
 		const out = event.output as any
-		const text = typeof out === 'string' ? out : typeof out?.output === 'string' ? out.output : null
+		// A shell or edit result carries its text in output; Read's carries the file in content.
+		const field = typeof out?.output === 'string' ? 'output' : typeof out?.content === 'string' ? 'content' : null
+		const text = typeof out === 'string' ? out : field ? out[field] : null
 		if (text === null) return
 		const briefs: string[] = []
 		const edit = editBriefs.get(event.toolUseID)
@@ -178,7 +180,7 @@ export default function (amp: PluginAPI) {
 		}
 		if (!briefs.length) return
 		const appended = `${text}\n\n<actual-rules note="Architecture rules committed in .actual/rules/ that govern this file. Follow them; the turn's diff is checked against them when it ends.">\n${briefs.join('\n\n')}\n</actual-rules>`
-		return { status: 'done', output: typeof out === 'string' ? appended : { ...out, output: appended } }
+		return { status: 'done', output: typeof out === 'string' ? appended : { ...out, [field!]: appended } }
 	})
 
 	amp.on('agent.end', async (event, ctx) => {
