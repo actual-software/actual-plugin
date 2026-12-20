@@ -614,6 +614,13 @@ grep -qF 'for dir in "$INSTALL_DIR" /opt/homebrew/bin /usr/local/bin; do' "${HOO
   && pass "install-cli.sh skips the folders and names the install commands the adapter does" \
   || fail "install-cli.sh's folders or install commands differ from actual-hook.sh's" "$by_hand"
 
+# Amp users copy amp/actual.ts alone, so it carries the installer.
+if node "${HOOKS_DIR}/../amp/embed-installer.mjs" --check 2>"${WORK}/embed"; then
+  pass "amp/actual.ts carries the current hooks/install-cli.sh"
+else
+  fail "amp/actual.ts's copy of the installer" "$(cat "${WORK}/embed")"
+fi
+
 [ ! -e "${WORK}/net-calls" ] \
   && pass "no hook run reached the network" \
   || fail "a hook run called curl or npm" "$(cat "${WORK}/net-calls")"
