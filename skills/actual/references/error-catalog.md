@@ -772,8 +772,8 @@ When encountering any error, follow this pattern:
 4. **Fix**: Apply the fix
 5. **Verify**: Re-run the command that failed to confirm the fix worked
 
-For comprehensive environment checks, use the diagnostic script:
+For comprehensive environment checks, run `actual doctor`. With no CLI, or one
+from before `doctor`, the skill's `scripts/diagnose.sh` says what to install:
 ```bash
-# Resolve the active actual skill directory, then:
-bash /absolute/path/to/actual/scripts/diagnose.sh
+actual doctor
 ```

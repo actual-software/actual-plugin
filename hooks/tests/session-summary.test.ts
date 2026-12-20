@@ -5,7 +5,6 @@ import type { On, ProcessRunInit } from 'claude-code'
 
 const ROOT = '/work/repo'
 const CWD = '/work/repo/src'
-const RULES = '/work/repo/.actual/rules'
 const SESSION = 'session-1'
 
 type Call = { argv: readonly string[]; init?: ProcessRunInit }
@@ -28,8 +27,8 @@ const beforeLine = (x: number, y: number): Answer => ran(JSON.stringify({ x, y, 
 const missing: Answer = { deny: 'spawn actual ENOENT' }
 const tooOld = ran('', 2)
 
-// Stands in for everything beneath the mod: the session, its environment, the
-// rules directory (holding `rules` entries), git, and the CLI, which answers
+// Stands in for everything beneath the mod: the session, its environment, and
+// the CLI, which answers
 // each `session summary` call with the next of `answers`, the last one
 // repeating. `beneath` is what the band's other rows draw, when anything, and
 // `preflight` what the plugin's own SessionStart hook answers.
@@ -37,7 +36,6 @@ function world(
   on: On,
   options: {
     answers: (Answer | Promise<Answer>)[]
-    rules?: string[]
     env?: Record<string, string>
     beneath?: string
     preflight?: object
@@ -51,20 +49,14 @@ function world(
   let session = SESSION
   const summaries: Call[] = []
   const spawns: Call[] = []
-  const listed: string[] = []
   let renders = 0
   on('session.id', () => ({ value: session }))
-  on('session.root', () => ({ value: ROOT }))
-  on('session.cwd', () => ({ value: CWD }))
-  on('fs.list', ($, e) => {
-    listed.push(e.path)
-    const names = options.rules ?? ['R-001.md', 'R-002.md']
-    return { value: names.map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
-  })
+  let here = { root: ROOT, cwd: CWD }
+  on('session.root', () => ({ value: here.root }))
+  on('session.cwd', () => ({ value: here.cwd }))
   const briefs = options.briefs ?? ['']
   on('process.run', ($, e) => {
     spawns.push(e)
-    if (e.argv[0] === 'git') return ran(`${ROOT}\n`)
     summaries.push(e)
     return options.answers.length > 1 ? options.answers.shift()! : options.answers[0]!
   })
@@ -92,8 +84,10 @@ function world(
     clock,
     summaries,
     spawns,
-    listed,
     renders: () => renders,
+    move: (dir: string) => {
+      here = { root: dir, cwd: dir }
+    },
     switchSession: (id: string) => {
       session = id
     },
@@ -347,37 +341,28 @@ test('shows nothing when the CLI predates the line, and builds none from x and y
   await band.unmount()
 })
 
-test('runs the CLI with the session id and the rules directory the briefs use', async ($, on) => {
+// The CLI finds the repository and its rules folder as the hooks do: from the
+// session's working folder, with the folder the session started in as
+// CLAUDE_PROJECT_DIR, which Claude Code gives hooks and not a mod.
+test('runs the CLI where the hooks run, with what the hooks are given', async ($, on) => {
   const w = world(on, { answers: [counts(0, 12)] })
   await $.session.start(start)
   await w.clock.settle()
-  expect(w.listed).toEqual([RULES])
-  expect(w.spawns).toEqual([
-    { argv: ['git', 'rev-parse', '--show-toplevel'], init: { cwd: ROOT, timeoutMs: 2000 } },
-    {
-      argv: ['actual', 'session', 'summary', '--session', SESSION, '--rules-dir', RULES, '--json'],
-      init: { cwd: ROOT, timeoutMs: 2000, env: { ACTUAL_PLUGIN_VERSION: '9.8.7' } },
-    },
+  expect(w.spawns.map(s => [s.argv, s.init?.cwd])).toEqual([
+    [['actual', 'session', 'summary', '--session', SESSION, '--host', 'claude-code', '--json'], CWD],
   ])
+  const env = w.spawns[0]!.init?.env ?? {}
+  // The /plugin rows go as the variables hooks read, and an unset row not at all.
+  expect([env.ACTUAL_PLUGIN_VERSION, env.CLAUDE_PROJECT_DIR, env.CLAUDE_PLUGIN_OPTION_ALLHOOKS]).toEqual(['9.8.7', ROOT, 'true'])
+  expect('CLAUDE_PLUGIN_OPTION_LIMIT' in env).toBe(false)
 })
 
-test('counts against ACTUAL_RULES_DIR, as the briefs do', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 3)], env: { ACTUAL_RULES_DIR: '/elsewhere/rules' } })
-  await $.session.start(start)
-  await w.clock.settle()
-  expect(w.listed).toEqual(['/elsewhere/rules'])
-  expect(w.summaries.map(c => c.argv)).toEqual([
-    ['actual', 'session', 'summary', '--session', SESSION, '--rules-dir', '/elsewhere/rules', '--json'],
-  ])
-})
-
-test('shows nothing without rule files, and runs no CLI', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12)], rules: ['README.txt'] })
+test('shows nothing where the CLI finds nothing governed', async ($, on) => {
+  const w = world(on, { answers: [ran('{"line": null}')] })
   const band = await mountBand($)
   await $.session.start(start)
   await w.clock.settle()
   expect(await band.read()).toBe('')
-  expect(w.summaries).toEqual([])
   await band.unmount()
 })
 
@@ -419,43 +404,6 @@ test('shows nothing when the CLI predates session summary', async ($, on) => {
   await w.clock.settle()
   expect(w.summaries.length).toBe(1)
   expect(await band.read()).toBe('')
-  await band.unmount()
-})
-
-test('does nothing inside an actual-cli subprocess', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12)], env: { ACTUAL_CLI_SUBPROCESS: '1' } })
-  const band = await mountBand($)
-  await $.session.start(start)
-  await $.turn.complete(turn('t1'))
-  await $.classic.SessionStart({ source: 'clear' })
-  await w.clock.settle()
-  expect(await band.read()).toBe('')
-  expect(w.spawns).toEqual([])
-  expect(w.listed).toEqual([])
-  await band.unmount()
-})
-
-// Every hook off hides the band too, by either name, and runs no CLI for it.
-for (const env of [{ ACTUAL_HOOKS: 'off' }, { ACTUAL_PLAN_GATE: 'off' }]) {
-  test(`is hidden with ${Object.keys(env)[0]}=off`, async ($, on) => {
-    const w = world(on, { answers: [counts(0, 12)], env })
-    const band = await mountBand($)
-    await $.session.start(start)
-    await $.turn.complete(turn('t1'))
-    await $.classic.SessionStart({ source: 'clear' })
-    await w.clock.settle()
-    expect(await band.read()).toBe('')
-    expect(w.summaries).toEqual([])
-    await band.unmount()
-  })
-}
-
-test('stays on with briefing off, since it counts what the checks recorded too', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12)], env: { ACTUAL_RULES_BRIEF: 'off' } })
-  const band = await mountBand($)
-  await $.session.start(start)
-  await w.clock.settle()
-  expect(await band.read()).toBe('Actual AI: 0 of 12 ADRs added to context')
   await band.unmount()
 })
 
@@ -585,53 +533,16 @@ test('fits the width of the band', async ($, on) => {
   await band.unmount()
 })
 
-// The moves a session makes with /cd or into a worktree, plus no move and a
-// launch in a subdirectory. `root` is what resolve_repo_root picks for the
-// gates, with CLAUDE_PROJECT_DIR at the launch directory and the hook's cwd
-// where the session moved, and run.sh checks the /cd rows against the real
-// resolver. The band has to count against the same rules directory the hooks
-// brief and check against, or it counts another rule set's briefs.
-const MOVES = [
-  { name: '/cd into a subdirectory', launch: '/repo', moved: '/repo/pkg/api', root: '/repo' },
-  { name: 'launched in a subdirectory, /cd to the checkout root', launch: '/repo/pkg/api', moved: '/repo', root: '/repo/pkg/api' },
-  { name: "/cd into another repository's subdirectory", launch: '/repo', moved: '/other/pkg', root: '/other' },
-  { name: '/cd into another repository', launch: '/repo', moved: '/other', root: '/other' },
-  { name: 'a worktree move', launch: '/repo', moved: '/repo/.claude/worktrees/x', root: '/repo/.claude/worktrees/x' },
-  { name: 'no move', launch: '/repo', moved: '/repo', root: '/repo' },
-  { name: 'launched in a subdirectory, no move', launch: '/repo/pkg/api', moved: '/repo/pkg/api', root: '/repo/pkg/api' },
-]
 
-// Deepest first, so git names the checkout nearest its spawn directory.
-const CHECKOUTS = ['/repo/.claude/worktrees/x', '/repo', '/other']
-
-for (const m of MOVES) {
-  test(`${m.name}: the band counts against the root the gates resolve`, async ($, on) => {
-    const clock = mock.clock(on)
-    let dir = m.launch
-    const summaries: Call[] = []
-    mock.env(on, {})
-    on('session.id', () => ({ value: SESSION }))
-    on('session.cwd', () => ({ value: dir }))
-    on('session.root', () => ({ value: dir }))
-    on('session.start', ($, e) => ({ cwd: e.cwd }))
-    on('turn.complete', () => ({ text: '' }))
-    on('fs.list', () => ({ value: [{ name: 'R-001.md', kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false }] }))
-    on('fs.read', () => ({ value: '{"version":"9.8.7"}' }))
-    on('process.run', ($, e) => {
-      if (e.argv[0] === 'git') {
-        const cwd = e.init?.cwd ?? ''
-        const top = CHECKOUTS.find(c => cwd === c || cwd.startsWith(`${c}/`))
-        return ran(`${top}\n`)
-      }
-      summaries.push(e)
-      return counts(0, 1)
-    })
-    await $.session.start({ ...start, cwd: m.launch })
-    await clock.settle()
-    dir = m.moved
-    await $.turn.complete(turn('t1'))
-    await clock.settle()
-    const last = summaries.at(-1)!
-    expect([last.argv[6], last.init?.cwd]).toEqual([`${m.root}/.actual/rules`, m.root])
-  })
-}
+// The folder a session started in stays CLAUDE_PROJECT_DIR through /cd, as for
+// the hooks, while the CLI runs in the folder the session is in now.
+test('keeps the launch folder as the project folder after the session moves', async ($, on) => {
+  const w = world(on, { answers: [counts(0, 1)] })
+  await $.session.start(start)
+  await w.clock.settle()
+  w.move('/elsewhere/pkg')
+  await $.turn.complete(turn('t1'))
+  await w.clock.settle()
+  const last = w.summaries.at(-1)!
+  expect([last.init?.cwd, last.init?.env?.CLAUDE_PROJECT_DIR]).toEqual(['/elsewhere/pkg', ROOT])
+})

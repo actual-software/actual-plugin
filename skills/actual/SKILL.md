@@ -238,7 +238,7 @@ the ADR refresh (see "The ADR refresh step" below). The table describes Claude C
 | `actual-hook.sh before_tool` | `PreToolUse` on `Bash` | Lets the agent answer the ADR question the `Stop` check carries (see below) without a permission prompt. Allows exactly `actual rules report-use` followed only by its own flags, each value plain (letters, digits and `._/:=@+,-`) or, for `--repo` and `--rules-dir` only, one path in single quotes with no `'`, `"` or `\` inside, as the CLI writes a path outside that set, and only when `--repo` is this session's repository root, `--rules-dir` (when given) sits inside it, neither path has a `..` component, `--claude-session` is this session's id and the repository has rules. Any other command, including one carrying a pipe, `;`, `$(...)`, a redirect or any other quote outside that quoted path, gets no decision, so Claude Code's usual permission flow applies. An envelope over 8 KB gets no decision either |
 | `actual-hook.sh after_tool` (`Read\|Bash`), `actual-hook.sh before_tool` (`Edit\|Write`) | `PostToolUse` on `Read` and `Bash`, `PreToolUse` on `Edit\|Write` | Rule briefing (AK-793) and the write-time reminder (AK-794). Measured across 212 local sessions, 80% of file reads went through `cat`/`head`/`sed -n`/`grep`, which fires no Read hook, so on `Bash` the CLI briefs the files a plain read names, as for Codex (below); it tries the folder the shell ended in and the repository root for a path the command's own `cd` doesn't find, since Claude Code reports the `cwd` after the command ran. The CLI keeps the session's budget (`ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS`, default 48000) and the four limits below, and says once when the budget is spent. The reply hands the agent the brief as `additionalContext` and shows the user a line under the call, such as `Actual AI: briefed 2 ADRs · 7 rules · src/a.ts` (`ACTUAL_RULES_BRIEF_NOTICE=off` drops it). Advisory: never decides on a brief, silent on any failure; on `PreToolUse` it names no `permissionDecision`, so the normal permission flow is unchanged. The one exception is an edit (`PreToolUse`) in a repository with rules whose CLI is missing or can't run: the adapter denies that edit with what to fix. A mod from an older plugin that briefs on its own marks the event, and the CLI then stays quiet |
 | `actual-hook.sh session_end` | `SessionEnd` | In a repository with rules, the CLI records the session id, coarse end reason and last completed hook check's blocking state from the shutdown envelope. Silent and fail-open on every path, including a missing CLI. It performs no install, version probe or network wait, and so it is the one kind that runs no refresh. The CLI honors telemetry opt-out. Killed sessions still rely on the inactivity fallback |
-| `hooks/register.js` | Claude mod, `session.start`, `classic.PostToolUse` (a `Read`, `Edit` or `Write`, or a `Bash` call the brief hook briefed), `turn.complete` (main loop), `classic.SessionStart` (all but `startup`) and `ui.render` on `AbovePrompt` | The band above the prompt, showing the `line` of `actual session summary --session <id> --rules-dir <dir> --json` as given, such as `Actual AI: 3 of 12 ADRs added to context · 2 areas with no ADR` or `Actual AI: no ADR covers the 3 areas you worked in`. Read in the background at session start, after each of those tool calls (a burst shares one call), after each main-loop turn, and on `/clear`, compaction, resume and fork. Empty with no rule files, no decision in them, no CLI or one too old to write the line, or `ACTUAL_CLI_SUBPROCESS=1`. Drawn in the terminal and the desktop app, and the model never reads it |
+| `hooks/register.js` | Claude mod, `session.start`, `classic.PostToolUse` (a `Read`, `Edit` or `Write`, or a `Bash` call the brief hook briefed), `turn.complete` (main loop), `classic.SessionStart` (all but `startup`) and `ui.render` on `AbovePrompt` | The band above the prompt, showing the `line` of `actual session summary --session <id> --host claude-code --json` as given, and a row for each check's outcome from the same reply's `last_check_row`, such as `Actual AI: 3 of 12 ADRs added to context · 2 areas with no ADR` or `Actual AI: no ADR covers the 3 areas you worked in`. Read in the background at session start, after each of those tool calls (a burst shares one call), after each main-loop turn, and on `/clear`, compaction, resume and fork. Empty with no rule files, no decision in them, no CLI or one too old to write the line, or `ACTUAL_CLI_SUBPROCESS=1`. Drawn in the terminal and the desktop app, and the model never reads it |
 
 `PreToolUse` on `ExitPlanMode` fires **after** the plan is written and **before** the
 user's plan-approval dialog, so a blocked plan is revised by the agent rather than
@@ -764,8 +764,9 @@ repo.
   about it. Edit the plan at all and the rule is judged fresh; a clearance is
   never a standing pass regardless of what the plan says later.
 - **An explicit, recorded override.** A human — never the agent — clears a rule.
-  When a gate denies, the plugin's mod (`hooks/override-dialog.js`, wired in
-  `hooks/register.js`) asks the user in Claude Code's own select dialog:
+  When a gate denies, the plugin's mod (`hooks/register.js`) asks the user in
+  Claude Code's own select dialog, with the questions and what the answers
+  mean coming from `actual check-override --dialog`:
   **Fix it** (first, and recommended), or **Keep my changes** / **Keep my
   plan**, which records an exception for all the blocking rules (single rules
   are overridden by typing the command). After an
@@ -1042,17 +1043,13 @@ Apply the fix, then return to step 1 to verify.
 
 ## Operational Workflow: Diagnostics
 
-For comprehensive environment checks, run the bundled diagnostic script:
-
-Run the bundled `scripts/diagnose.sh` by its absolute path under the active
-`actual` skill directory. Do not assume a Claude-specific install location.
-For example, when the current directory is the skill directory:
+For comprehensive environment checks, run:
 
 ```bash
-bash scripts/diagnose.sh
+actual doctor
 ```
 
-This checks all binaries, auth status, environment variables, the plugin's settings, config, and output files in one pass. It is read-only and never modifies anything. The plugin settings section lists the switches from [Environment variables](#environment-variables) that turn the plugin's checks and briefing on or off or tune them (not the debug and log variables, nor the ones only the CLI reads), as this shell sees them and what each value does, and lists first the ones that turn a check off or approve plans. It can't see rows under `/plugin`.
+It checks all binaries, auth status, environment variables, the plugin's settings, config, and output files in one pass. It is read-only and never prints a secret. The plugin settings section lists the switches from [Environment variables](#environment-variables) that turn the plugin's checks and briefing on or off or tune them (not the debug and log variables, nor the ones only the CLI reads), as this shell sees them and what each value does, and lists first the ones that turn a check off or approve plans. It can't see rows under `/plugin`. With a CLI from before `doctor`, the bundled `scripts/diagnose.sh` (run it by its absolute path under the active `actual` skill directory) says to upgrade, and without a CLI it says how to install one.
 
 Use inline commands instead when checking a single thing (e.g., just `actual auth`).
 
