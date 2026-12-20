@@ -8,7 +8,7 @@ if command -v actual >/dev/null 2>&1 && actual doctor --help >/dev/null 2>&1; th
 fi
 printf '\n=== actual CLI ===\n'
 if command -v actual >/dev/null 2>&1; then
-  printf '  [FAIL] This actual CLI (%s) has no doctor command. Upgrade it: brew upgrade actual-software/actual/actual, or npm install -g @actualai/actual@latest.\n' "$(actual --version 2>&1 | head -1)"
+  printf '  [FAIL] This actual CLI (%s) has no doctor command. Upgrade it to 0.25.0 or later: brew upgrade actual-software/actual/actual, or npm install -g @actualai/actual@latest.\n' "$(actual --version 2>&1 | head -1)"
 else
   printf '  [FAIL] actual is not on the PATH. Install it: brew install actual-software/actual/actual, or npm install -g @actualai/actual.\n'
 fi
