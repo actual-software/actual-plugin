@@ -127,7 +127,9 @@ export default function (amp: PluginAPI) {
 		// Every turn, not only the first: the CLI can go missing mid-session,
 		// and the agent would otherwise write through the shell instead.
 		const failed = installed && installed.status !== 0 && !turn.checked ? installed.note : undefined
-		const reason = failed ?? (turn.checked ? (start && !start.checked ? start.reason : undefined) : turn.reason)
+		const refused = turn.checked ? (start && !start.checked ? start.reason : undefined) : turn.reason
+		// A CLI just installed but refused, such as one too old, still says where it went.
+		const reason = failed ?? (refused && installed?.status === 0 ? `${installed.note} ${refused}` : refused)
 		if (reason)
 			said.push(
 				`Actual governance is not running in this repository: until the actual CLI works again, edits are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: ${reason}`,
