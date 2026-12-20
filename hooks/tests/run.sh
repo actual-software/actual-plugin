@@ -417,79 +417,30 @@ done
 
 # The mod is not shell, so the jq/python/node rule does not apply to it -- it
 # runs inside Claude Code and adds no system dependency. The invariant that
-# does apply is narrower: the only processes it may spawn are the `actual` CLI
-# (`session summary` for the count above the prompt and each check's row, and
-# `check-override --claude-hook` to record an override the user chose in the
-# dialog or typed, and to list the denying gate's blocking rules for that
-# dialog; and `whoami`, which reads the sign-in, to word that
-# dialog's "why" question) and the one read-only `git` query it needs --
-# `rev-parse` for the repository root. The check-override and whoami argvs are
-# built in override-dialog.js (overrideCall, blockingCall, whoamiCall), so that
-# file is pinned too.
-# `claude plugin validate` reports that it calls $.process.run at all; this
-# pins what it runs. Comment lines are stripped first, or the file's own
-# prose about $.process.run would count as a call site.
+# does apply is narrower: the only process it may spawn is the `actual` CLI,
+# for `session summary` (the band and each check's row) and `check-override
+# --claude-hook` (the dialog's steps and a typed override). `claude plugin
+# validate` reports that it calls $.process.run at all; this pins what it
+# runs: one call site, whose argv starts with 'actual', fed only by cli()
+# calls whose argv starts with one of those two commands. Comment lines are
+# stripped first, or the file's own prose would count.
 MOD_CODE="${WORK}/register.nocomments.js"
 grep -vE '^[[:space:]]*(//|\*|/\*)' "${HOOKS_DIR}/register.js" > "$MOD_CODE"
 SPAWNS=$(grep -c '\$\.process\.run(' "$MOD_CODE" || true)
-ALLOWED=$(grep -cE "'actual', 'session', 'summary'|'git', 'rev-parse'|\\\$\\.process\\.run\\(argv, init\\)" "$MOD_CODE" || true)
-DIALOG_CODE="${WORK}/override-dialog.nocomments.js"
-grep -vE '^[[:space:]]*(//|\*|/\*)' "${HOOKS_DIR}/override-dialog.js" > "$DIALOG_CODE"
-DIALOG_ARGV=$(grep -cE "'actual', 'check-override', '--claude-hook'" "$DIALOG_CODE" || true)
-DIALOG_WHOAMI=$(grep -cE "argv: \\['actual', 'whoami'\\]" "$DIALOG_CODE" || true)
-DIALOG_OTHER=$(grep -cE "\\\$\\.|argv *= *\\[" "$DIALOG_CODE" || true)
-if [ "$SPAWNS" = "5" ] && [ "$ALLOWED" = "5" ] && [ "$DIALOG_ARGV" = "2" ] && [ "$DIALOG_WHOAMI" = "1" ] && [ "$DIALOG_OTHER" = "1" ]; then
-  pass "the mod spawns nothing but the actual CLI (summary, check-override, whoami) and git rev-parse"
+ACTUAL_ONLY=$(grep -c "\$\.process\.run(\['actual', \.\.\.argv\]" "$MOD_CODE" || true)
+CALLS=$(tr '\n' ' ' < "$MOD_CODE" | grep -oE "cli\([[:space:]]*\\\$,[[:space:]]*options,[[:space:]]*\[[^]]*" | sed -E "s/^[^[]*\[[[:space:]]*//" | cut -d, -f1-2 | tr -d ' ' | sort | uniq -c | tr '\n' ' ' | tr -s ' ')
+WANT_CALLS=" 2 'check-override','--claude-hook' 1 'session','summary' "
+if [ "$SPAWNS" = "1" ] && [ "$ACTUAL_ONLY" = "1" ] && [ "$CALLS" = "$WANT_CALLS" ]; then
+  pass "the mod spawns nothing but the actual CLI (session summary, check-override)"
 else
   fail "the mod spawns an unexpected process" \
-       "process.run sites=$SPAWNS allowed=$ALLOWED check-override argv=$DIALOG_ARGV whoami argv=$DIALOG_WHOAMI other argv/\$ in override-dialog.js=$DIALOG_OTHER"
+       "process.run sites=$SPAWNS actual-only=$ACTUAL_ONLY cli calls=[$CALLS] want [$WANT_CALLS]"
 fi
-
-# The check above counts `$.process.run(argv, init)` sites but not where their
-# argv comes from, so a call site that took its argv from any other function
-# would still pass. Pin it: each such site must take `{ argv, init }`, on the
-# line just before, from one of override-dialog.js's builders, and each
-# builder must feed exactly one site. Blank and comment-only lines between the
-# two don't count; a line that has code after a `*/` does. The builder line
-# must be that one statement with plain arguments, and the site's line may name
-# argv and init only in the call, so neither line can change them on the side.
-# Each builder name must come from the plain import list from
-# ./override-dialog.js and appear nowhere else, so no alias or local function
-# can stand in for it. This reads register.js itself, since $MOD_CODE drops a
-# `/* ... */ code` line whole.
-BUILDER_SITES=$(awk '
-  NF == 0 { next }
-  /^[[:space:]]*(\/\/|\*|\/\*)/ && !/\*\/[[:space:]]*[^[:space:]]/ { next }
-  { r = $0; uses += gsub(/(^|[^[:alnum:]_$])(overrideCall|blockingCall|whoamiCall)([^[:alnum:]_$]|$)/, "", r) }
-  /^import \{[[:space:]]*$/ { inblk = 1; block = "" }
-  inblk && /^[[:space:]]*(overrideCall|blockingCall|whoamiCall),[[:space:]]*$/ { n = $0; gsub(/[[:space:],]/, "", n); block = block " " n }
-  /^\} from .\.\/override-dialog\.js.;[[:space:]]*$/ { k = split(block, a, " "); for (i = 1; i <= k; i++) print "import:" a[i] }
-  /^\}/ { inblk = 0 }
-  /\$\.process\.run\(argv, init\)/ {
-    b = "UNPINNED"
-    r = $0
-    names = gsub(/(^|[^[:alnum:]_$])(argv|init)([^[:alnum:]_$]|$)/, "", r)
-    if (names == 2 && prev ~ /^[[:space:]]*const \{ argv, init \} = (overrideCall|blockingCall|whoamiCall)\([[:alnum:]_$, ]*\);[[:space:]]*$/) {
-      b = prev; sub(/^.*= /, "", b); sub(/\(.*/, "", b)
-    }
-    print b
-  }
-  { prev = $0 }
-  END { print "uses=" uses }
-' "${HOOKS_DIR}/register.js" | LC_ALL=C sort | tr '\n' ' ')
-WANT_BUILDERS="blockingCall import:blockingCall import:overrideCall import:whoamiCall overrideCall uses=6 whoamiCall "
-if [ "$BUILDER_SITES" = "$WANT_BUILDERS" ]; then
-  pass "each process.run(argv, init) takes its argv from its own override-dialog.js builder"
-else
-  fail "a process.run(argv, init) site takes its argv from somewhere other than a pinned builder" \
-       "got: ${BUILDER_SITES:-none}(want $WANT_BUILDERS)"
-fi
-
 
 echo
 echo "=== Diagnostics ==="
 if bash "${TESTS_DIR}/diagnose.sh"; then
-  pass "Configuration and Git diagnostics"
+  pass "diagnose.sh hands off to actual doctor"
 else
   fail "Diagnostic regression checks"
 fi
