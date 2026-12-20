@@ -1,22 +1,35 @@
 #!/usr/bin/env bash
-# actual-hook.sh <kind> - Claude Code's adapter onto `actual hook <kind>`.
+# actual-hook.sh <kind> [host] - the plugin's adapter onto `actual hook <kind>`.
 #
-# Everything about a hook kind is the CLI's: reading Claude Code's envelope,
-# the rule brief, the plugin's switches, standing down for the mod
-# (hooks/register.js) and the reply format. This script only finds the CLI and
-# says so when it can't run, which nothing behind the CLI can do.
+# <kind> is one of session_start, turn_start, before_tool, after_tool,
+# turn_end, permission_request and session_end; [host] is claude-code (the
+# default) or codex. Everything about a hook kind is the CLI's: reading the
+# host's envelope, the plugin's switches, the ADR refresh, the gates, the
+# brief, standing down for the mod (hooks/register.js) and the reply format.
+# This script only finds the CLI and says so when it can't run, which nothing
+# behind the CLI can do.
 #
-# Advisory, like the brief it carries: an answer is forwarded as it is, and
-# any failure is silence, except before an edit in a repository with rules,
-# where a CLI that is missing or can't answer denies the edit with what to fix.
-# The gates block in that case too, so a session never edits ungoverned
-# without being told.
+# A CLI that answers is forwarded as it is. One that is missing, can't run
+# this kind, or refuses this plugin (exit 78, with its reason on stderr) is
+# never taken as a pass in a repository with rules: edits and plans are
+# denied, the end of each turn is held once so the agent tells the user, the
+# prompt goes through with what to fix (so the user can ask the agent to fix
+# it), and the session opens with a notice. Every other kind stays silent.
 
 set -uo pipefail
 kind=${1:-}
+host=${2:-claude-code}
 
-# Drain stdin first, so Claude Code never sees a closed pipe.
+# Drain stdin first, so the host never sees a closed pipe.
 payload=$(cat)
+
+# The CLI refuses a plugin older than it supports, and one that names no
+# version runs unrefused, so every call carries the host's manifest version.
+manifest="$(dirname -- "${BASH_SOURCE[0]}")/../.claude-plugin/plugin.json"
+[ "$host" = codex ] && manifest="$(dirname -- "${BASH_SOURCE[0]}")/../.codex-plugin/plugin.json"
+{ manifest=$(<"$manifest"); } 2>/dev/null || manifest=""
+# The first "version" key is the top-level one in both manifests; keep it so.
+[[ $manifest =~ \"version\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && export ACTUAL_PLUGIN_VERSION="${BASH_REMATCH[1]}"
 
 # PATH first, then where installers put actual when it isn't on PATH.
 cli=$(command -v actual 2>/dev/null)
@@ -26,35 +39,98 @@ if [ -z "$cli" ]; then
   done
 fi
 
+refused=""
 if [ -n "$cli" ]; then
   err=$(mktemp "${TMPDIR:-/tmp}/actual-hook.XXXXXX") || exit 0
   trap 'rm -f "$err"' EXIT
-  reply=$(printf '%s' "$payload" | "$cli" hook "$kind" --host claude-code 2>"$err")
+  flags=(--host "$host")
+  [ "$host" = claude-code ] && flags+=(--override-command /actual:override)
+  reply=$(printf '%s' "$payload" 2>/dev/null | "$cli" hook "$kind" "${flags[@]}" 2>"$err")
   status=$?
   if [ "$status" -eq 0 ]; then
-    printf '%s\n' "$reply"
+    [ -n "$reply" ] && printf '%s\n' "$reply"
     exit 0
   fi
   case "$status" in
-    # actual refused this plugin's version, and says why.
-    78) problem=$(head -n 1 "$err") ;;
-    *) problem='This Actual plugin needs a newer actual CLI. Run "actual self-update", then try again.' ;;
+    # actual refused this plugin's version, or itself, and says why.
+    78) refused=1; problem=$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 | cut -c1-300) ;;
+    *) problem='This Actual plugin needs a newer actual CLI. Upgrade it the way you installed it, with "brew update && brew upgrade actual-software/actual/actual" or "npm install -g @actualai/actual@latest", then try again.' ;;
   esac
+  [ -n "$problem" ] || problem='The actual CLI refused to run with this Actual plugin. Run "actual self-update" and "actual plugin update", then start a new session.'
 else
   problem='Actual can'"'"'t find the actual CLI. Install it with "brew install actual-software/actual/actual" or "npm install -g @actualai/actual".'
 fi
+problem="${problem} To work here without Actual for now, start your agent with ACTUAL_HOOKS=off."
 
-# Only an edit is refused, only in a repository with rules, and only while
-# the person hasn't switched Actual's hooks off.
-[ "$kind" = before_tool ] || exit 0
-[ "${ACTUAL_PLAN_GATE:-on}" = off ] || [ "${ACTUAL_CLI_SUBPROCESS:-}" = 1 ] && exit 0
-case "${ACTUAL_HOOKS:-}:${CLAUDE_PLUGIN_OPTION_ALLHOOKS:-}" in
-  off:*|:false) exit 0 ;;
+# A switch: its ACTUAL_* variable wins either way, else only a /plugin row
+# saved as false turns it off. $1 is the variable's value, $2 the row's.
+off() {
+  case "$1" in on) return 1 ;; off) return 0 ;; esac
+  [ "${2:-}" = false ]
+}
+{ [ "${ACTUAL_PLAN_GATE:-on}" = off ] || [ "${ACTUAL_CLI_SUBPROCESS:-}" = 1 ] \
+  || off "${ACTUAL_HOOKS:-}" "${CLAUDE_PLUGIN_OPTION_ALLHOOKS:-}"; } && exit 0
+
+json() {
+  local s=$1
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/\\t}; s=${s//$'\r'/}; s=${s//$'\n'/\\n}
+  printf '"%s"' "$s"
+}
+
+rules=${ACTUAL_RULES_DIR:-}
+if [ -z "$rules" ]; then
+  root=$(git rev-parse --show-toplevel 2>/dev/null) || root=""
+  # Claude Code: the deeper of its project folder and the git root, as the CLI picks.
+  if [ "$host" = claude-code ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] \
+    && { [ -z "$root" ] || [ "${CLAUDE_PROJECT_DIR#"$root"/}" != "$CLAUDE_PROJECT_DIR" ]; }; then
+    root=$CLAUDE_PROJECT_DIR
+  fi
+  rules=${root:-$PWD}/.actual/rules
+fi
+if ! compgen -G "$rules/*.[mM][dD]" >/dev/null; then
+  # Nothing blocks here, so a missing CLI would go unnoticed: Claude Code's
+  # first prompt of each session says so, once.
+  [ "$kind" = turn_start ] && [ -z "$cli" ] && [ "$host" = claude-code ] || exit 0
+  [[ $payload =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] || exit 0
+  marker="${TMPDIR:-/tmp}/actual-no-cli-${BASH_REMATCH[1]//\//_}"
+  [ -e "$marker" ] && exit 0
+  : >"$marker" 2>/dev/null
+  notice='The Actual.AI Plugin is installed, but the actual CLI it runs is not on the PATH its hooks see, so the plugin checks nothing and briefs no rules. Run actual --version in your shell first: if it answers, the CLI is installed, so say nothing about this. If it does not, and the user asked you to install or set up Actual or this plugin, the CLI is part of that install, so install it now: npm install -g @actualai/actual, or brew install actual-software/actual/actual where they use Homebrew. It is a tool for the machine, not a dependency of this repository. Then check it with actual --version, and name /actual:adr-bootstrap as the next step for this repository without describing it. Every plugin option works unset, so the user needs to configure nothing. Otherwise, mention once, at the end of your next reply, that the CLI is missing and offer to install it.'
+  printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":%s}}\n' "$(json "$notice")"
+  exit 0
+fi
+
+agent="Actual governance is not running in this repository. Tell the user: ${problem} Do not run an install or upgrade command unless the user asks you to."
+tool=""
+[[ $payload =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && tool=${BASH_REMATCH[1]}
+case "$kind" in
+  before_tool)
+    case "$tool" in
+      Edit|Write|apply_patch) ;;
+      ExitPlanMode) off "${ACTUAL_PLAN_CHECK:-}" "${CLAUDE_PLUGIN_OPTION_PLANCHECK:-}" && exit 0 ;;
+      *) exit 0 ;;
+    esac
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%s}}\n' "$(json "$agent")"
+    ;;
+  turn_end)
+    off "${ACTUAL_IMPL_CHECK:-}" "${CLAUDE_PLUGIN_OPTION_IMPLCHECK:-}" && exit 0
+    # A Stop that already follows a forced one only tells the user, so it can't loop.
+    if [[ $payload =~ \"stop_hook_active\"[[:space:]]*:[[:space:]]*true ]]; then
+      printf '{"systemMessage":%s}\n' "$(json "$problem")"
+    else
+      printf '{"decision":"block","reason":%s,"systemMessage":%s}\n' "$(json "$agent")" "$(json "$problem")"
+    fi
+    ;;
+  turn_start)
+    if [ -n "$refused" ]; then
+      printf '{"decision":"block","reason":%s}\n' "$(json "$problem")"
+    else
+      prompt="Actual governance is not running in this repository: until the actual CLI works again, edits and plans are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: ${problem} Do not run an install or upgrade command unless the user asks you to. If they ask, run it, then check with actual --version: once that answers, their next prompt is checked as usual, with no restart."
+      printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":%s}}\n' "$(json "$prompt")"
+    fi
+    ;;
+  session_start)
+    printf '{"systemMessage":%s}\n' "$(json "${problem} Your prompts still reach the agent, so you can also ask it to fix this for you.")"
+    ;;
 esac
-rules=${ACTUAL_RULES_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}/.actual/rules}
-compgen -G "$rules/*.[mM][dD]" >/dev/null || exit 0
-
-reason="Actual governance is not running in this repository. Tell the user: ${problem} To work here without Actual for now, start your agent with ACTUAL_HOOKS=off. Do not run an install or upgrade command unless the user asks you to."
-reason=${reason//\\/\\\\}
-reason=${reason//\"/\\\"}
-printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$reason"
+exit 0

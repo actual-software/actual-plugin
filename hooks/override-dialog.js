@@ -45,9 +45,9 @@
 // prompt Claude Code stamps as typed at the prompt box.
 
 // The in-session command as the user must type it: Claude Code registers a
-// plugin's commands only under `/<plugin>:<command>`. The gate scripts put it in
-// the CLI's deny text in place of the name the CLI prints
-// (show_override_command in lib/bootstrap.sh), which is how a deny from a CLI
+// plugin's commands only under `/<plugin>:<command>`. hooks/actual-hook.sh passes it
+// to `actual hook --override-command`, which puts it in the deny text in place
+// of the name the CLI prints, which is how a deny from a CLI
 // that can record it is recognised.
 export const OVERRIDE_COMMAND = '/actual:override';
 
