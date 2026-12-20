@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # rules-brief.sh - brief the agent on the rules that govern a file it is working
-# on. One script, two registrations in hooks/hooks.json:
+# on. Codex's registrations use it (hooks/codex-user-hooks.json, below). Claude
+# Code's now call the CLI directly through actual-hook.sh, which `actual hook`
+# answers with this script's checks built in; the Claude notes below describe
+# what that command keeps. One script, two registrations:
 #
 #   PostToolUse  Read        the main path (below).
 #   PreToolUse   Edit|Write  the reminder, for files written without being read
