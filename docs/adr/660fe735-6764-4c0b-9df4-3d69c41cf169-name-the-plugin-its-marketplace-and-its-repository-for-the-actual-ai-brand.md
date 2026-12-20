@@ -13,8 +13,7 @@ metadata:
       - .codex-plugin/**
       - commands/**
       - hooks/override-dialog.js
-      - hooks/plan-gate.sh
-      - hooks/impl-gate.sh
+      - hooks/actual-hook.sh
 ---
 
 # Name the plugin, its marketplace and its repository for the Actual.AI brand
@@ -35,7 +34,7 @@ Deciders: actual-skill maintainers
 1. MUST: The plugin id is `actual`, the marketplace id is `actual-ai` and the repository is `actual-software/actual-plugin`, and the marketplace entry and both plugin.json files carry the same plugin name. The diff shows this in `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`.
 2. MUST_NOT: A change renames the plugin id, the marketplace id or the repository unless a new ADR supersedes this one.
 3. MUST_NOT: A change renames the identifiers that only share the old strings: the CLI's own name `actual-cli` (its crate, telemetry source and user agent), the web app's CLI sign-in client id, the cache folder `~/.cache/actual-skill`, the Codex override command `actual override` and the ClawHub variant.
-4. MUST: The plugin shows its override command as `/actual:override` and sends the CLI the bare `/override`, and the CLI's runtime text names only the bare `/override`, which the plugin presents as `/actual:override`, so no CLI release depends on the plugin id. The diff shows the bare form in every prompt `hooks/override-dialog.js` passes to `check-override`, and the presentation rewrite in `hooks/plan-gate.sh`, `hooks/impl-gate.sh` and `hooks/override-dialog.js`.
+4. MUST: The plugin shows its override command as `/actual:override`, and the CLI's runtime text names only the bare `/override`, so no CLI release depends on the plugin id. The plugin passes its command to the CLI at run time (`actual hook --override-command /actual:override`), and the CLI puts it only in the closing sentence of a deny. The diff shows the bare form in every prompt `hooks/override-dialog.js` passes to `check-override`, and `--override-command /actual:override` in `hooks/actual-hook.sh`.
 
 ## Rationale
 
