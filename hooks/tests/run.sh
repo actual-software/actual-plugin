@@ -2112,12 +2112,97 @@ else
   fail "debug output leaked without the switch" "stderr=$(cat "${WORK}/err")"
 fi
 
-if [ "$(jq -r '.hooks.PostToolUse[0].matcher' "${HOOKS_DIR}/hooks.json")" = "Read" ] \
-   && [ "$(jq -r '.hooks.PostToolUse[0].hooks[0].command' "${HOOKS_DIR}/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}"/hooks/rules-brief.sh' ] \
-   && [ "$(jq -r '.hooks.PostToolUse[0].hooks[0].timeout' "${HOOKS_DIR}/hooks.json")" = "2" ]; then
-  pass "hooks.json registers PostToolUse:Read -> rules-brief.sh with the 2s timeout"
+# Claude Code briefs through the CLI directly: Read is after_tool, Edit|Write
+# before_tool, each through actual-hook.sh in the 2s budget. Codex keeps
+# rules-brief.sh (codex.sh checks its registrations).
+brief_reg() {
+  jq -c --arg m "$2" --arg c "\"\${CLAUDE_PLUGIN_ROOT}\"/hooks/actual-hook.sh $3" ".hooks.$1[] | select(.matcher==\$m)
+    | .hooks == [{\"type\": \"command\", \"command\": \$c, \"timeout\": 2}]" "${HOOKS_DIR}/hooks.json"
+}
+if [ "$(brief_reg PostToolUse Read after_tool)" = "true" ] \
+   && [ "$(brief_reg PreToolUse 'Edit|Write' before_tool)" = "true" ] \
+   && [ ! -e "${HOOKS_DIR}/../.mcp.json" ]; then
+  pass "hooks.json briefs Read and Edit|Write through actual-hook.sh, 2s, with no MCP server"
 else
-  fail "hooks.json PostToolUse registration wrong" "$(jq -c '.hooks.PostToolUse' "${HOOKS_DIR}/hooks.json" 2>/dev/null)"
+  fail "hooks.json rule-brief registration wrong" "$(jq -c '.hooks.PostToolUse, .hooks.PreToolUse' "${HOOKS_DIR}/hooks.json" 2>/dev/null)"
+fi
+
+echo
+echo "=== actual-hook.sh: finding the CLI and failing closed on edits ==="
+# Each stub stands in for the CLI and records how it was called.
+AH="${HOOKS_DIR}/actual-hook.sh"
+AH_BIN="${WORK}/ah-bin"
+AH_HOME="${WORK}/ah-home"
+mkdir -p "$AH_BIN" "${AH_HOME}/.local/bin"
+ah_stub() {
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "%s/ah-argv"; cat > "%s/ah-stdin"\n%s\n' "$WORK" "$WORK" "$2" > "$1"
+  chmod +x "$1"
+}
+# $1 kind, $2 dir holding the stub or "", $3 repo; the rest are env settings.
+ah_run() {
+  local kind="$1" bin="$2" repo="$3"
+  shift 3
+  rm -f "${WORK}/ah-argv" "${WORK}/ah-stdin"
+  ( cd "$repo" && env "${HOOK_ENV_UNSET[@]}" PATH="${bin:+$bin:}${WORK}/empty-bin:/usr/bin:/bin" \
+      HOME="${WORK}/no-home" CLAUDE_PROJECT_DIR="$repo" "$@" \
+      bash "$AH" "$kind" < "${RESOLVED}/pretooluse-edit-governed.json" > "${WORK}/out" 2> "${WORK}/err" )
+  printf '%s' "$?"
+}
+ah_deny() { jq -r '.hookSpecificOutput | select(.permissionDecision == "deny") | .permissionDecisionReason' "${WORK}/out" 2>/dev/null; }
+
+ah_stub "${AH_BIN}/actual" 'printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"additionalContext\":\"R-001\"}}"'
+st=$(ah_run before_tool "$AH_BIN" "$REPO_WITH_RULES")
+if [ "$st" = 0 ] && [ "$(cat "${WORK}/ah-argv")" = "hook before_tool --host claude-code" ] \
+   && [ "$(cat "${WORK}/ah-stdin")" = "$(cat "${RESOLVED}/pretooluse-edit-governed.json")" ] \
+   && [ "$(jq -r '.hookSpecificOutput.additionalContext' "${WORK}/out")" = "R-001" ]; then
+  pass "passes the envelope to actual hook <kind> --host claude-code and forwards its answer"
+else
+  fail "actual-hook.sh did not forward to the CLI" "status=$st argv=$(cat "${WORK}/ah-argv" 2>/dev/null) out=$(cat "${WORK}/out")"
+fi
+
+rm -f "${AH_BIN}/actual"
+ah_stub "${AH_HOME}/.local/bin/actual" 'echo "{}"'
+st=$(ah_run after_tool "" "$REPO_WITH_RULES" HOME="$AH_HOME")
+if [ "$st" = 0 ] && [ "$(cat "${WORK}/ah-argv" 2>/dev/null)" = "hook after_tool --host claude-code" ]; then
+  pass "finds a CLI in ~/.local/bin that isn't on PATH"
+else
+  fail "actual-hook.sh missed ~/.local/bin/actual" "status=$st"
+fi
+
+st=$(ah_run before_tool "" "$REPO_WITH_RULES")
+reason=$(ah_deny)
+if [ "$st" = 0 ] && [[ $reason == *"can't find the actual CLI"* ]] && [[ $reason == *ACTUAL_HOOKS=off* ]]; then
+  pass "no CLI: an edit in a repository with rules is denied with what to fix"
+else
+  fail "no CLI did not deny the edit" "status=$st out=$(cat "${WORK}/out")"
+fi
+for args in "after_tool|$REPO_WITH_RULES|" "before_tool|$REPO_NO_RULES|" "before_tool|$REPO_WITH_RULES|ACTUAL_HOOKS=off" \
+            "before_tool|$REPO_WITH_RULES|CLAUDE_PLUGIN_OPTION_ALLHOOKS=false" "before_tool|$REPO_WITH_RULES|ACTUAL_CLI_SUBPROCESS=1"; do
+  IFS='|' read -r kind repo setting <<<"$args"
+  st=$(ah_run "$kind" "" "$repo" ${setting:+"$setting"})
+  if [ "$st" = 0 ] && [ ! -s "${WORK}/out" ]; then
+    pass "no CLI: silent for ${kind} in ${repo##*/}${setting:+ with $setting}"
+  else
+    fail "no CLI: expected silence for ${kind} in ${repo##*/}${setting:+ with $setting}" "out=$(cat "${WORK}/out")"
+  fi
+done
+
+ah_stub "${AH_BIN}/actual" 'echo "Your Actual plugin 3.0.0 is too old for actual 9.9.9. Run \"actual plugin update\"." >&2; exit 78'
+st=$(ah_run before_tool "$AH_BIN" "$REPO_WITH_RULES")
+reason=$(ah_deny)
+if [ "$st" = 0 ] && [[ $reason == *'too old for actual 9.9.9. Run "actual plugin update".'* ]]; then
+  pass "a CLI that refuses this plugin's version: the edit is denied with the CLI's reason"
+else
+  fail "version refusal not denied with its reason" "out=$(cat "${WORK}/out")"
+fi
+ah_stub "${AH_BIN}/actual" 'echo "error: unrecognized subcommand hook" >&2; exit 2'
+st=$(ah_run before_tool "$AH_BIN" "$REPO_WITH_RULES")
+reason=$(ah_deny)
+st2=$(ah_run after_tool "$AH_BIN" "$REPO_WITH_RULES")
+if [[ $reason == *'needs a newer actual CLI'* ]] && [ "$st2" = 0 ] && [ ! -s "${WORK}/out" ]; then
+  pass "a CLI too old for actual hook: an edit is denied, a read stays silent"
+else
+  fail "old CLI handled wrongly" "reason=$reason out=$(cat "${WORK}/out")"
 fi
 
 echo
@@ -2251,10 +2336,9 @@ for switch in ACTUAL_RULES_BRIEF=off ACTUAL_PLAN_GATE=off ACTUAL_CLI_SUBPROCESS=
   fi
 done
 
-if [ "$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Edit|Write") | .hooks[0].command' "${HOOKS_DIR}/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}"/hooks/rules-brief.sh' ] \
-   && [ "$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Edit|Write") | .hooks[0].timeout' "${HOOKS_DIR}/hooks.json")" = "2" ] \
-   && [ "$(jq -r '.hooks.PreToolUse[] | select(.matcher=="ExitPlanMode") | .hooks[0].command' "${HOOKS_DIR}/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}"/hooks/plan-gate.sh' ]; then
-  pass "hooks.json registers PreToolUse:Edit|Write -> rules-brief.sh beside the ExitPlanMode gate"
+# Edit|Write's registration is checked with Read's, above.
+if [ "$(jq -r '.hooks.PreToolUse[] | select(.matcher=="ExitPlanMode") | .hooks[0].command' "${HOOKS_DIR}/hooks.json")" = '"${CLAUDE_PLUGIN_ROOT}"/hooks/plan-gate.sh' ]; then
+  pass "hooks.json registers the ExitPlanMode gate on PreToolUse"
 else
   fail "hooks.json PreToolUse registration wrong" "$(jq -c '.hooks.PreToolUse' "${HOOKS_DIR}/hooks.json" 2>/dev/null)"
 fi
@@ -3676,8 +3760,11 @@ rules-brief.sh|${RESOLVED}/pretooluse-edit-governed.json|500|
 report-use-allow.sh|${WORK}/refresh-bash.json|500|
 EOF
 missing=""
-for script in $(jq -r '.hooks[][].hooks[].command' "${HOOKS_DIR}/hooks.json" | sed 's|.*/hooks/||' | sort -u); do
+for script in $(jq -r '.hooks[][].hooks[].command' "${HOOKS_DIR}/hooks.json" | sed -e 's|.*/hooks/||' -e 's| .*||' | sort -u); do
   [ "$script" = session-end.sh ] && continue
+  # Claude Code's brief: the turn-start refresh keeps rules in step, and the
+  # brief itself no longer refreshes.
+  [ "$script" = actual-hook.sh ] && continue
   case " ${covered} " in *" ${script} "*) ;; *) missing="${missing} ${script}" ;; esac
 done
 if [ -z "$missing" ]; then
@@ -4527,6 +4614,9 @@ EOF
 missing=""
 for script in $(jq -r '.hooks[][].hooks[].command' "${HOOKS_DIR}/codex-user-hooks.json" | sed 's|.*/hooks/||' | sort -u); do
   [ "$script" = session-end.sh ] && continue
+  # Claude Code's brief: the turn-start refresh keeps rules in step, and the
+  # brief itself no longer refreshes.
+  [ "$script" = actual-hook.sh ] && continue
   case " ${covered} " in *" ${script} "*) ;; *) missing="${missing} ${script}" ;; esac
 done
 if [ -z "$missing" ]; then
