@@ -78,6 +78,10 @@ actual plugin update
 
 The plugin isn't in Codex's public plugin directory, which doesn't list plugins that carry hooks, so install it with the commands above. [Codex plugin](https://docs.actual.ai/install-plugin#codex) covers updates and removal.
 
+#### Amp
+
+Copy [`amp/actual.ts`](amp/actual.ts) into `~/.config/amp/plugins/`, or into `.amp/plugins/` in one repository. It needs an actual CLI with `actual hook`. Amp then checks each turn's changes, briefs the rules on the files your agent reads and edits, and refuses edits when the CLI can't check them. To override a rule, run the `actual check-override` command a denial names, in a terminal.
+
 #### Other agents
 
 `npx skills add actual-software/actual-plugin` installs the three skills alone, in Cursor, OpenCode or another agent. They run the CLI and write ADRs with you, without the checks, briefing or overrides, which need the plugin's hooks. [The skill on its own](https://docs.actual.ai/install-plugin#the-skill-on-its-own).
