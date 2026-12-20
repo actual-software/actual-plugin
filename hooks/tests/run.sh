@@ -317,7 +317,7 @@ PreToolUse|ExitPlanMode|actual-hook.sh before_tool
 PreToolUse|Edit|Write|actual-hook.sh before_tool
 PreToolUse|Bash|actual-hook.sh before_tool
 PermissionRequest|ExitPlanMode|actual-hook.sh permission_request
-PostToolUse|Read|actual-hook.sh after_tool
+PostToolUse|Read|Bash|actual-hook.sh after_tool
 Stop|-|actual-hook.sh turn_end
 SessionEnd|-|actual-hook.sh session_end'
 want_codex='SessionStart|startup|resume|clear|compact|fork|preflight.sh codex
@@ -418,8 +418,7 @@ done
 # The mod is not shell, so the jq/python/node rule does not apply to it -- it
 # runs inside Claude Code and adds no system dependency. The invariant that
 # does apply is narrower: the only processes it may spawn are the `actual` CLI
-# (the brief itself, the once-a-session `rules brief --help` probe for the
-# subcommand, `session summary` for the count above the prompt, and
+# (`session summary` for the count above the prompt and each check's row, and
 # `check-override --claude-hook` to record an override the user chose in the
 # dialog or typed, and to list the denying gate's blocking rules for that
 # dialog; and `whoami`, which reads the sign-in, to word that
@@ -433,14 +432,14 @@ done
 MOD_CODE="${WORK}/register.nocomments.js"
 grep -vE '^[[:space:]]*(//|\*|/\*)' "${HOOKS_DIR}/register.js" > "$MOD_CODE"
 SPAWNS=$(grep -c '\$\.process\.run(' "$MOD_CODE" || true)
-ALLOWED=$(grep -cE "'actual', 'rules', 'brief'|'actual', 'session', 'summary'|'git', 'rev-parse'|\\\$\\.process\\.run\\(argv, init\\)" "$MOD_CODE" || true)
+ALLOWED=$(grep -cE "'actual', 'session', 'summary'|'git', 'rev-parse'|\\\$\\.process\\.run\\(argv, init\\)" "$MOD_CODE" || true)
 DIALOG_CODE="${WORK}/override-dialog.nocomments.js"
 grep -vE '^[[:space:]]*(//|\*|/\*)' "${HOOKS_DIR}/override-dialog.js" > "$DIALOG_CODE"
 DIALOG_ARGV=$(grep -cE "'actual', 'check-override', '--claude-hook'" "$DIALOG_CODE" || true)
 DIALOG_WHOAMI=$(grep -cE "argv: \\['actual', 'whoami'\\]" "$DIALOG_CODE" || true)
 DIALOG_OTHER=$(grep -cE "\\\$\\.|argv *= *\\[" "$DIALOG_CODE" || true)
-if [ "$SPAWNS" = "7" ] && [ "$ALLOWED" = "7" ] && [ "$DIALOG_ARGV" = "2" ] && [ "$DIALOG_WHOAMI" = "1" ] && [ "$DIALOG_OTHER" = "1" ]; then
-  pass "the mod spawns nothing but the actual CLI (brief, summary, check-override, whoami) and git rev-parse"
+if [ "$SPAWNS" = "5" ] && [ "$ALLOWED" = "5" ] && [ "$DIALOG_ARGV" = "2" ] && [ "$DIALOG_WHOAMI" = "1" ] && [ "$DIALOG_OTHER" = "1" ]; then
+  pass "the mod spawns nothing but the actual CLI (summary, check-override, whoami) and git rev-parse"
 else
   fail "the mod spawns an unexpected process" \
        "process.run sites=$SPAWNS allowed=$ALLOWED check-override argv=$DIALOG_ARGV whoami argv=$DIALOG_WHOAMI other argv/\$ in override-dialog.js=$DIALOG_OTHER"

@@ -41,10 +41,9 @@ function world(
     env?: Record<string, string>
     beneath?: string
     preflight?: object
-    // What `actual rules brief` gives each read or write, in turn, the last
-    // one repeating: '' is nothing new for the file, and `{ quiet }` is
-    // nothing with the `no-brief=` reason the CLI names on stderr.
-    briefs?: (string | { quiet: string })[]
+    // What the brief hook beneath (`actual hook after_tool`) adds to each
+    // tool call, in turn, the last one repeating: '' is nothing.
+    briefs?: string[]
   },
 ) {
   const clock = mock.clock(on)
@@ -66,13 +65,6 @@ function world(
   on('process.run', ($, e) => {
     spawns.push(e)
     if (e.argv[0] === 'git') return ran(`${ROOT}\n`)
-    if (e.argv[1] === 'rules') {
-      // The probe for the subcommand names the ADR header v2 marker, as 0.9.0 does.
-      if (e.argv.includes('--help')) return ran('Usage: actual rules brief\nCapability marker: adr-header-v2\n')
-      const brief = briefs.length > 1 ? briefs.shift()! : briefs[0]!
-      if (typeof brief === 'object') return { value: { ...ran('').value, stderr: `no-brief=${brief.quiet}\n` } }
-      return ran(brief ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: brief } }) : '')
-    }
     summaries.push(e)
     return options.answers.length > 1 ? options.answers.shift()! : options.answers[0]!
   })
@@ -85,8 +77,10 @@ function world(
     throw new Error(`ENOENT: ${e.path}`)
   })
   on('ui.log', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
-  on('tool.call', () => ({ ref: 1, result: { stdout: 'OUT', stderr: '' }, text: 'OUT', isReadOnly: true }))
+  on('classic.PostToolUse', () => {
+    const brief = briefs.length > 1 ? briefs.shift()! : briefs[0]!
+    return brief ? { additionalContext: [brief] } : {}
+  })
   on('classic.SessionStart', () => options.preflight ?? { value: {} })
   on('ui.render', ($, e) => {
     if (e.component === 'AbovePrompt') renders += 1
@@ -176,104 +170,92 @@ test('redraws the band only when the line changes', async ($, on) => {
 })
 
 // A plan is a single turn, so a count read only at turn end stayed where it was
-// until the plan was approved. Each tool reaches the brief by its own path.
+// until the plan was approved. The brief hook records what it briefed and the
+// folders a read reached, so the band reads again after each tool call that
+// names a file, and after a shell call the hook briefed.
 const GOVERNED = `${CWD}/billing.ts`
 const CALLS = [
-  { tool: 'Read', file_path: GOVERNED },
-  { tool: 'Bash', command: 'cat billing.ts' },
-  { tool: 'Write', file_path: GOVERNED, content: 'export {}' },
+  { tool_name: 'Read', tool_input: { file_path: GOVERNED } },
+  { tool_name: 'Bash', tool_input: { command: 'cat billing.ts' } },
+  { tool_name: 'Write', tool_input: { file_path: GOVERNED, content: 'export {}' } },
 ]
 const BRIEF = '## Persistence\n- R-001 MUST: all persistence goes through the repository layer.'
+const after = (call: object, id: string) => ({ hook_event_name: 'PostToolUse', session_id: SESSION, cwd: CWD, tool_use_id: id, tool_response: {}, ...call })
 
 for (const call of CALLS) {
-  test(`rises within the turn when a ${call.tool} briefs a new ADR`, async ($, on) => {
+  test(`rises within the turn when a ${call.tool_name} briefs a new ADR`, async ($, on) => {
     const w = world(on, { answers: [counts(0, 12), counts(1, 12)], briefs: [BRIEF] })
     const band = await mountBand($)
     await $.session.start(start)
     await w.clock.settle()
     const before = await band.read()
-    await $.tool.call({ ...call, tool_use_id: `${call.tool}-1` })
+    const out = await $.classic.PostToolUse(after(call, `${call.tool_name}-1`))
     await w.clock.settle()
     expect([before, await band.read()]).toEqual([
       'Actual AI: 0 of 12 ADRs added to context',
       'Actual AI: 1 of 12 ADRs added to context',
     ])
     expect(w.summaries.length).toBe(2)
+    // The hook's answer reaches Claude Code as it gave it.
+    expect(out).toEqual({ additionalContext: [BRIEF] })
     await band.unmount()
   })
 }
 
-test('makes no call for a governed read already briefed', async ($, on) => {
-  const w = world(on, { answers: [counts(1, 12)], briefs: [{ quiet: 'already-briefed' }] })
+test('makes no call for a shell command the hook did not brief', async ($, on) => {
+  const w = world(on, { answers: [counts(1, 12)] })
   await $.session.start(start)
   await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: GOVERNED, tool_use_id: 'quiet-1' })
+  await $.classic.PostToolUse(after({ tool_name: 'Bash', tool_input: { command: 'npm test' } }, 'quiet-1'))
+  await $.classic.PostToolUse(after({ tool_name: 'Grep', tool_input: { pattern: 'x' } }, 'quiet-2'))
   await w.clock.settle()
   expect(w.summaries.length).toBe(1)
 })
 
 // The CLI notes an ungoverned read's folder before it answers, so the areas
 // clause can move on a read that briefs nothing.
-const UNGOVERNED = (n: number) => `${CWD}/scripts/s${n}.ts`
+const UNGOVERNED = (n: number) => ({ tool_name: 'Read', tool_input: { file_path: `${CWD}/scripts/s${n}.ts` } })
 const noArea = (areas: string[]): Answer =>
   said(`Actual AI: no ADR covers the ${areas.length > 1 ? `${areas.length} areas` : 'area'} you worked in`, { x: 0, y: 12, areas })
 
 test('moves the areas clause within the turn after an ungoverned read', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12), noArea(['src/scripts'])], briefs: [{ quiet: 'ungoverned' }] })
+  const w = world(on, { answers: [counts(0, 12), noArea(['src/scripts'])] })
   const band = await mountBand($)
   await $.session.start(start)
   await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: UNGOVERNED(1), tool_use_id: 'ungoverned-1' })
+  await $.classic.PostToolUse(after(UNGOVERNED(1), 'ungoverned-1'))
   await w.clock.settle()
   expect(await band.read()).toBe('Actual AI: no ADR covers the area you worked in')
   expect(w.summaries.length).toBe(2)
   await band.unmount()
 })
 
-test('a burst of ungoverned reads costs one call', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12), noArea(['src/scripts'])], briefs: [{ quiet: 'ungoverned' }] })
+test('a burst of reads costs one call', async ($, on) => {
+  const w = world(on, { answers: [counts(0, 12), noArea(['src/scripts'])] })
   await $.session.start(start)
   await w.clock.settle()
-  await Promise.all(
-    [1, 2, 3].map(n => $.tool.call({ tool: 'Read', file_path: UNGOVERNED(n), tool_use_id: `burst-${n}` })),
-  )
+  await Promise.all([1, 2, 3].map(n => $.classic.PostToolUse(after(UNGOVERNED(n), `burst-${n}`))))
   await w.clock.settle()
   expect(w.summaries.length).toBe(2)
 })
 
-test('ungoverned reads during a running call queue one more, which shows', async ($, on) => {
+test('reads during a running call queue one more, which shows', async ($, on) => {
   let slow: (a: Answer) => void = () => {}
   const w = world(on, {
     answers: [counts(0, 12), new Promise<Answer>(resolve => (slow = resolve)), noArea(['src/scripts', 'src/tools'])],
-    briefs: [{ quiet: 'ungoverned' }],
   })
   const band = await mountBand($)
   await $.session.start(start)
   await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: UNGOVERNED(1), tool_use_id: 'during-1' })
+  await $.classic.PostToolUse(after(UNGOVERNED(1), 'during-1'))
   await w.clock.settle()
-  for (const n of [2, 3]) await $.tool.call({ tool: 'Read', file_path: UNGOVERNED(n), tool_use_id: `during-${n}` })
+  for (const n of [2, 3]) await $.classic.PostToolUse(after(UNGOVERNED(n), `during-${n}`))
   await w.clock.settle()
   expect(w.summaries.length).toBe(2)
   slow(noArea(['src/scripts']))
   await w.clock.settle()
   expect(w.summaries.length).toBe(3)
   expect(await band.read()).toBe('Actual AI: no ADR covers the 2 areas you worked in')
-  await band.unmount()
-})
-
-test('counts the brief the session budget withheld, which the CLI recorded', async ($, on) => {
-  const w = world(on, {
-    answers: [counts(0, 12), counts(1, 12)],
-    briefs: [BRIEF],
-    env: { ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS: '10' },
-  })
-  const band = await mountBand($)
-  await $.session.start(start)
-  await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: GOVERNED, tool_use_id: 'over-1' })
-  await w.clock.settle()
-  expect(await band.read()).toBe('Actual AI: 1 of 12 ADRs added to context')
   await band.unmount()
 })
 
@@ -286,7 +268,7 @@ test("a brief's refresh that lands after the turn's own leaves the newer line", 
   const band = await mountBand($)
   await $.session.start(start)
   await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: GOVERNED, tool_use_id: 'slow-1' })
+  await $.classic.PostToolUse(after(CALLS[0]!, 'slow-1'))
   await $.turn.complete(turn('t1'))
   await w.clock.settle()
   slow(counts(1, 12))
@@ -602,3 +584,54 @@ test('fits the width of the band', async ($, on) => {
   expect(await band.read()).toBe('Actual AI: 3 of 12 ADRs\u2026')
   await band.unmount()
 })
+
+// The moves a session makes with /cd or into a worktree, plus no move and a
+// launch in a subdirectory. `root` is what resolve_repo_root picks for the
+// gates, with CLAUDE_PROJECT_DIR at the launch directory and the hook's cwd
+// where the session moved, and run.sh checks the /cd rows against the real
+// resolver. The band has to count against the same rules directory the hooks
+// brief and check against, or it counts another rule set's briefs.
+const MOVES = [
+  { name: '/cd into a subdirectory', launch: '/repo', moved: '/repo/pkg/api', root: '/repo' },
+  { name: 'launched in a subdirectory, /cd to the checkout root', launch: '/repo/pkg/api', moved: '/repo', root: '/repo/pkg/api' },
+  { name: "/cd into another repository's subdirectory", launch: '/repo', moved: '/other/pkg', root: '/other' },
+  { name: '/cd into another repository', launch: '/repo', moved: '/other', root: '/other' },
+  { name: 'a worktree move', launch: '/repo', moved: '/repo/.claude/worktrees/x', root: '/repo/.claude/worktrees/x' },
+  { name: 'no move', launch: '/repo', moved: '/repo', root: '/repo' },
+  { name: 'launched in a subdirectory, no move', launch: '/repo/pkg/api', moved: '/repo/pkg/api', root: '/repo/pkg/api' },
+]
+
+// Deepest first, so git names the checkout nearest its spawn directory.
+const CHECKOUTS = ['/repo/.claude/worktrees/x', '/repo', '/other']
+
+for (const m of MOVES) {
+  test(`${m.name}: the band counts against the root the gates resolve`, async ($, on) => {
+    const clock = mock.clock(on)
+    let dir = m.launch
+    const summaries: Call[] = []
+    mock.env(on, {})
+    on('session.id', () => ({ value: SESSION }))
+    on('session.cwd', () => ({ value: dir }))
+    on('session.root', () => ({ value: dir }))
+    on('session.start', ($, e) => ({ cwd: e.cwd }))
+    on('turn.complete', () => ({ text: '' }))
+    on('fs.list', () => ({ value: [{ name: 'R-001.md', kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false }] }))
+    on('fs.read', () => ({ value: '{"version":"9.8.7"}' }))
+    on('process.run', ($, e) => {
+      if (e.argv[0] === 'git') {
+        const cwd = e.init?.cwd ?? ''
+        const top = CHECKOUTS.find(c => cwd === c || cwd.startsWith(`${c}/`))
+        return ran(`${top}\n`)
+      }
+      summaries.push(e)
+      return counts(0, 1)
+    })
+    await $.session.start({ ...start, cwd: m.launch })
+    await clock.settle()
+    dir = m.moved
+    await $.turn.complete(turn('t1'))
+    await clock.settle()
+    const last = summaries.at(-1)!
+    expect([last.argv[6], last.init?.cwd]).toEqual([`${m.root}/.actual/rules`, m.root])
+  })
+}
