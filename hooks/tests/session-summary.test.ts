@@ -42,10 +42,12 @@ function world(
     // What the brief hook beneath (`actual hook after_tool`) adds to each
     // tool call, in turn, the last one repeating: '' is nothing.
     briefs?: string[]
+    // Which files exist; every one by default, so `actual` is on PATH.
+    exists?: (path: string) => boolean
   },
 ) {
   const clock = mock.clock(on)
-  mock.env(on, options.env ?? {})
+  mock.env(on, { PATH: '/usr/bin', HOME: '/home/u', ...options.env })
   let session = SESSION
   const summaries: Call[] = []
   const spawns: Call[] = []
@@ -63,7 +65,7 @@ function world(
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.complete', () => ({ text: '' }))
-  on('fs.exists', () => ({ value: true }))
+  on('fs.exists', ($, e) => ({ value: options.exists?.(String(e.path)) ?? true }))
   on('fs.read', ($, e) => {
     if (String(e.path).endsWith('/.claude-plugin/plugin.json')) return { value: '{"name":"actual-cli","version":"9.8.7"}' }
     throw new Error(`ENOENT: ${e.path}`)
@@ -473,16 +475,33 @@ test('a slow call that lands after a newer one does not overwrite it', async ($,
   await band.unmount()
 })
 
-test('refreshes on /clear, compaction, resume and fork, and leaves startup to session start', async ($, on) => {
+test('refreshes once each start\'s hook has run: startup, /clear, compaction, resume and fork', async ($, on) => {
   const w = world(on, { answers: [counts(0, 12)] })
-  await $.classic.SessionStart({ source: 'startup' })
-  await w.clock.settle()
-  expect(w.summaries.length).toBe(0)
-  for (const source of ['clear', 'compact', 'resume', 'fork'] as const) {
+  for (const source of ['startup', 'clear', 'compact', 'resume', 'fork'] as const) {
     await $.classic.SessionStart({ source })
     await w.clock.settle()
   }
-  expect(w.summaries.length).toBe(4)
+  expect(w.summaries.length).toBe(5)
+})
+
+test('shows the band right after the session start that installed the CLI', async ($, on) => {
+  // No CLI when the session starts; the plugin's SessionStart hook installs it.
+  const w = world(on, { answers: [missing, counts(0, 12)] })
+  const band = await mountBand($)
+  await $.session.start(start)
+  await w.clock.settle()
+  const before = await band.read()
+  await $.classic.SessionStart({ source: 'startup' })
+  await w.clock.settle()
+  expect([before, await band.read()]).toEqual(['', 'Actual AI: 0 of 12 ADRs added to context'])
+  await band.unmount()
+})
+
+test('runs the CLI from ~/.local/bin when no PATH folder holds it', async ($, on) => {
+  const w = world(on, { answers: [counts(0, 12)], exists: path => path === '/home/u/.local/bin/actual' })
+  await $.session.start(start)
+  await w.clock.settle()
+  expect(w.spawns.map(s => s.argv[0])).toEqual(['/home/u/.local/bin/actual'])
 })
 
 test('/clear shows the count for the new session', async ($, on) => {

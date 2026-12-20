@@ -737,13 +737,16 @@ done
 # for `session summary` (the band and each check's row) and `check-override
 # --claude-hook` (the dialog's steps and a typed override). `claude plugin
 # validate` reports that it calls $.process.run at all; this pins what it
-# runs: one call site, whose argv starts with 'actual', fed only by cli()
-# calls whose argv starts with one of those two commands. Comment lines are
-# stripped first, or the file's own prose would count.
+# runs: one call site, whose argv starts with cliCommand(), which names only
+# `actual` or an `actual` in a folder, fed only by cli() calls whose argv
+# starts with one of those two commands. Comment lines are stripped first, or
+# the file's own prose would count.
 MOD_CODE="${WORK}/register.nocomments.js"
 grep -vE '^[[:space:]]*(//|\*|/\*)' "${HOOKS_DIR}/register.js" > "$MOD_CODE"
 SPAWNS=$(grep -c '\$\.process\.run(' "$MOD_CODE" || true)
-ACTUAL_ONLY=$(grep -c "\$\.process\.run(\['actual', \.\.\.argv\]" "$MOD_CODE" || true)
+ACTUAL_ONLY=$(grep -cF '$.process.run([await cliCommand($), ...argv]' "$MOD_CODE" || true)
+NAMES=$(sed -n '/^async function cliCommand/,/^}/p' "$MOD_CODE" | grep -oE "return [^;]*;" | LC_ALL=C sort -u | tr '\n' ' ')
+[ "$NAMES" = 'return '"'"'actual'"'"'; return `${dir}/actual`; ' ] || ACTUAL_ONLY="0 (cliCommand returns: ${NAMES})"
 CALLS=$(tr '\n' ' ' < "$MOD_CODE" | grep -oE "cli\([[:space:]]*\\\$,[[:space:]]*options,[[:space:]]*\[[^]]*" | sed -E "s/^[^[]*\[[[:space:]]*//" | cut -d, -f1-2 | tr -d ' ' | sort | uniq -c | tr '\n' ' ' | tr -s ' ')
 WANT_CALLS=" 2 'check-override','--claude-hook' 1 'session','summary' "
 if [ "$SPAWNS" = "1" ] && [ "$ACTUAL_ONLY" = "1" ] && [ "$CALLS" = "$WANT_CALLS" ]; then
