@@ -271,6 +271,20 @@ if agent_told "$reason" 'needs a newer actual CLI' && silent "$st2"; then
 else
   fail "old CLI handled wrongly" "reason=$reason out=$(cat "${WORK}/out")"
 fi
+# What an actual hook from before a kind or flag says, as clap words it.
+stub "${BIN}/actual" 'printf "error: invalid value '"'"'turn_end'"'"' for '"'"'<KIND>'"'"'\n  [possible values: before_tool, after_tool]\n\nFor more information, try '"'"'--help'"'"'.\n" >&2; exit 2'
+st=$(ah turn_end stop "$BIN" "$WITH_RULES")
+old_kind=$(out .reason)
+stub "${BIN}/actual" 'echo "thread '"'"'main'"'"' panicked at src/x.rs:1:1:" >&2; echo "boom" >&2; exit 101'
+st=$(ah turn_end stop "$BIN" "$WITH_RULES")
+crash=$(out .reason)
+if [[ $old_kind == *'needs a newer actual CLI'* ]] && [ "$(out .decision)" = block ] \
+   && agent_told "$crash" 'The actual CLI failed while running this hook (exit 101: boom).' \
+   && [[ $crash == *'actual report-bug --summary'*'--exit-code 101'* ]] && [[ $crash != *newer* ]]; then
+  pass "a CLI that crashes still holds the turn, and says it failed rather than that it is too old"
+else
+  fail "crash or old kind worded wrongly" "old_kind=$old_kind crash=$crash"
+fi
 
 echo
 echo "=== plugin manifest ==="
