@@ -15,6 +15,10 @@
 # denied, the end of each turn is held once so the agent tells the user, the
 # prompt goes through with what to fix (so the user can ask the agent to fix
 # it), and the session opens with a notice. Every other kind stays silent.
+#
+# A session that starts with no CLI first installs it (install-cli.sh, at most
+# one try a day), and the user hears what happened: where it went, or why it
+# couldn't and how to install it by hand.
 
 set -uo pipefail
 kind=${1:-}
@@ -31,12 +35,43 @@ manifest="$(dirname -- "${BASH_SOURCE[0]}")/../.claude-plugin/plugin.json"
 # The first "version" key is the top-level one in both manifests; keep it so.
 [[ $manifest =~ \"version\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && export ACTUAL_PLUGIN_VERSION="${BASH_REMATCH[1]}"
 
+# A switch: its ACTUAL_* variable wins either way, else only a /plugin row
+# saved as false turns it off. $1 is the variable's value, $2 the row's.
+off() {
+  case "$1" in on) return 1 ;; off) return 0 ;; esac
+  [ "${2:-}" = false ]
+}
+hooks_off() {
+  [ "${ACTUAL_PLAN_GATE:-on}" = off ] || [ "${ACTUAL_CLI_SUBPROCESS:-}" = 1 ] \
+    || off "${ACTUAL_HOOKS:-}" "${CLAUDE_PLUGIN_OPTION_ALLHOOKS:-}"
+}
+
 # PATH first, then where installers put actual when it isn't on PATH.
-cli=$(command -v actual 2>/dev/null)
-if [ -z "$cli" ]; then
+# install-cli.sh keeps its own copy of these folders, which the tests compare.
+find_cli() {
+  cli=$(command -v actual 2>/dev/null)
+  off_path=""
+  [ -n "$cli" ] && return
   for dir in "${HOME:-}/.local/bin" /opt/homebrew/bin /usr/local/bin; do
-    [ -x "$dir/actual" ] && { cli="$dir/actual"; break; }
+    [ -x "$dir/actual" ] && { cli="$dir/actual"; off_path=$dir; return; }
   done
+}
+find_cli
+
+# Status 2 is silence; see install-cli.sh for the others.
+install_note=""
+install_status=2
+if [ "$kind" = session_start ] && [ -z "$cli" ] && ! hooks_off \
+  && [[ $payload =~ \"source\"[[:space:]]*:[[:space:]]*\"startup\" ]]; then
+  install_note=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/install-cli.sh" 2>/dev/null)
+  install_status=$?
+  find_cli
+fi
+# A CLI found only off PATH goes on the PATH of Claude Code's own commands
+# too, so the agent's `actual` answers and the skills don't install a second.
+if [ "$kind" = session_start ] && [ -n "$off_path" ] && [ -n "${CLAUDE_ENV_FILE:-}" ]; then
+  # shellcheck disable=SC2016 # $PATH is expanded by the session's shell
+  printf 'export PATH="$PATH":%q\n' "$off_path" >>"$CLAUDE_ENV_FILE" 2>/dev/null
 fi
 
 refused=""
@@ -48,6 +83,18 @@ if [ -n "$cli" ]; then
   reply=$(printf '%s' "$payload" 2>/dev/null | "$cli" hook "$kind" "${flags[@]}" 2>"$err")
   status=$?
   if [ "$status" -eq 0 ]; then
+    if [ "$install_status" -eq 0 ]; then
+      # The user hears about the install ahead of whatever the CLI tells them.
+      # The CLI's JSON is compact, so this key can only be its own.
+      esc=${install_note//\\/\\\\}; esc=${esc//\"/\\\"}; esc=${esc//$'\n'/ }
+      if [ -z "$reply" ]; then
+        reply="{\"systemMessage\":\"${esc}\"}"
+      elif [[ $reply == *'"systemMessage":"'* ]]; then
+        reply=${reply/\"systemMessage\":\"/\"systemMessage\":\"${esc} }
+      else
+        reply="{\"systemMessage\":\"${esc}\",${reply#\{}"
+      fi
+    fi
     [ -n "$reply" ] && printf '%s\n' "$reply"
     exit 0
   fi
@@ -63,19 +110,15 @@ if [ -n "$cli" ]; then
     # Anything else is a failure, not an old CLI: say so, and how to report it.
     problem="The actual CLI failed while running this hook (exit ${status}${said:+: ${said}}). To tell Actual, run actual report-bug --summary \"actual hook ${kind} failed\" --command \"hook ${kind}\" --exit-code ${status}, which shows the report and sends it only with --send."
   fi
+elif [ "$install_status" -eq 1 ] || [ "$install_status" -eq 3 ]; then
+  # An install that just failed says why, and how to install it by hand.
+  problem=$install_note
 else
   problem='Actual can'"'"'t find the actual CLI. Install it with "brew install actual-software/actual/actual" or "npm install -g @actualai/actual".'
 fi
 problem="${problem} To work here without Actual for now, start your agent with ACTUAL_HOOKS=off."
 
-# A switch: its ACTUAL_* variable wins either way, else only a /plugin row
-# saved as false turns it off. $1 is the variable's value, $2 the row's.
-off() {
-  case "$1" in on) return 1 ;; off) return 0 ;; esac
-  [ "${2:-}" = false ]
-}
-{ [ "${ACTUAL_PLAN_GATE:-on}" = off ] || [ "${ACTUAL_CLI_SUBPROCESS:-}" = 1 ] \
-  || off "${ACTUAL_HOOKS:-}" "${CLAUDE_PLUGIN_OPTION_ALLHOOKS:-}"; } && exit 0
+hooks_off && exit 0
 
 json() {
   local s=$1
@@ -94,6 +137,12 @@ if [ -z "$rules" ]; then
   rules=${root:-$PWD}/.actual/rules
 fi
 if ! compgen -G "$rules/*.[mM][dD]" >/dev/null; then
+  # A failed install is said here too; a system with no build (status 3) hears
+  # it only where rules need the CLI, or it would hear it every day for nothing.
+  if [ "$install_status" -eq 1 ]; then
+    printf '{"systemMessage":%s}\n' "$(json "$install_note")"
+    exit 0
+  fi
   # Nothing blocks here, so a missing CLI would go unnoticed: Claude Code's
   # first prompt of each session says so, once.
   [ "$kind" = turn_start ] && [ -z "$cli" ] && [ "$host" = claude-code ] || exit 0
@@ -136,7 +185,9 @@ case "$kind" in
     fi
     ;;
   session_start)
-    printf '{"systemMessage":%s}\n' "$(json "${problem} Your prompts still reach the agent, so you can also ask it to fix this for you.")"
+    # On a system with no build, the agent can't fix it either.
+    [ "$install_status" -ne 3 ] && problem="${problem} Your prompts still reach the agent, so you can also ask it to fix this for you."
+    printf '{"systemMessage":%s}\n' "$(json "$problem")"
     ;;
 esac
 exit 0
