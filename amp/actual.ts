@@ -28,7 +28,9 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 type Answer = { decision: 'allow' | 'deny' | 'continue'; reason?: string; context?: string; notice?: string; checked: boolean }
 
-const FOLLOW_UP = "Actual governance found this turn's changes conflict with committed architecture rules. Revise the diff so it conforms, or explain why a rule should be overridden."
+// Heads the follow-up with the CLI's answer at a turn's end, which says itself
+// what the agent should do: revise a conflict, or answer the ADR question.
+const FOLLOW_UP = "Actual checked this turn's changes against the repository's architecture rules when it ended. Its answer:"
 const MAX_FOLLOW_UPS = 5
 const EDIT_TOOLS = new Set(['edit_file', 'create_file', 'apply_patch'])
 // Amp has no command a person types into the session, so the deny's last
@@ -41,7 +43,7 @@ function ampOverride(reason: string, session: string, repo: string): string {
 	const start = reason.lastIndexOf(OVERRIDE_START)
 	const end = start < 0 ? -1 : reason.indexOf(OVERRIDE_END, start)
 	if (end < 0) return reason
-	const sentence = `Tell the user they can override a rule by running \`cd ${repo} && actual check-override --session ${session} --rule <doc-slug>::<rule-id>\` in an ordinary terminal ${OVERRIDE_END}`
+	const sentence = `Tell the user they can override a rule by running \`cd ${repo} && actual check-override --session ${session}\` in an ordinary terminal, which lists the rules blocking this session and asks which to override ${OVERRIDE_END}`
 	return reason.slice(0, start) + sentence + reason.slice(end + OVERRIDE_END.length)
 }
 
