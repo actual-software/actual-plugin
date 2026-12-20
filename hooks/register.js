@@ -1,11 +1,11 @@
 // register.js - Claude mod: brief the agent on the rules governing a file it
 // read, through the Read tool or through Bash.
 //
-// Why this exists beside hooks/rules-brief.sh rather than replacing it.
-// PostToolUse:Read is the delivery point rules-brief.sh uses, and it is the
-// right one -- except that across 212 sampled local sessions, 80% of file
-// reads never went through the Read tool at all. They went through `cat`,
-// `head`, `sed -n` and `grep` in Bash, which fires no Read hook. 35% of those
+// Why this exists beside the plugin's brief hook (`actual hook after_tool`)
+// rather than replacing it. PostToolUse:Read is the delivery point that hook
+// uses, and it is the right one -- except that across 212 sampled local
+// sessions, 80% of file reads never went through the Read tool at all. They
+// went through `cat`, `head`, `sed -n` and `grep` in Bash, which fires no Read hook. 35% of those
 // sessions used Bash more than five times and Read exactly zero times. One of
 // them (sprintreview session fb5061e2) implemented a whole feature in 35 Bash
 // calls, reached the Stop gate with three MUST conflicts, and was never
@@ -17,7 +17,7 @@
 // the command string as data, runs in-process, and spends its CLI time inside
 // $.process.run, which the hook time limit explicitly excludes.
 //
-// Division of labour with rules-brief.sh: this mod hooks both Read and Bash,
+// Division of labour with the brief hook: this mod hooks both Read and Bash,
 // and where it loads it stands the hook down for Read (STAND_DOWN_FIELD, below)
 // so one brief is delivered once, by the path that has a budget and a record.
 // The hook remains for versions of Claude Code that cannot load a mod. The mod deliberately
@@ -63,7 +63,7 @@
 // Briefing only read-only commands also settles a design question with
 // evidence. A write-shaped command has already composed its replacement text
 // by the time it exists, so briefing it could only prompt a revision -- which
-// is impl-gate.sh's job. Only a read can be briefed before the edit is
+// is the Stop check's job. Only a read can be briefed before the edit is
 // written, which is the whole point of delivering at read time.
 //
 // What Phase 2 still owes: better *path* extraction -- heredoc bodies, more
@@ -530,7 +530,7 @@ const EXHAUSTED_NOTICE =
 
 // The one allowlisted shape, as a parse rather than a byte match. The hook has
 // to do this with shell parameter expansion and needs five guards to pin the
-// shape (see rules-brief.sh); here it is a property read, and every other
+// shape (see `actual hook`); here it is a property read, and every other
 // field the CLI might emit -- a decision, continue, a permissionDecision --
 // is ignored because it is simply never looked at.
 function briefFrom(stdout) {
@@ -562,7 +562,7 @@ function briefFrom(stdout) {
 //
 // The event and tool are what the call was: a Bash or Read call is a
 // PostToolUse:Read, an Edit or Write call is a PreToolUse on that tool -- the
-// two pairs the CLI answers, and the ones hooks/rules-brief.sh forwards. The
+// two pairs the CLI answers, and the ones the brief hook gives. The
 // CLI keeps one brief memory across both, so a file briefed by either is not
 // briefed again by the other.
 function envelopeFor({ sessionId, agentId, cwd, filePath, tool = 'Read' }) {
@@ -584,7 +584,7 @@ function envelopeFor({ sessionId, agentId, cwd, filePath, tool = 'Read' }) {
 
 // The environment every `actual` this mod runs is given: the plugin's version,
 // from its own manifest, which the CLI compares with the oldest plugin it
-// supports. The shell hooks export the same variable (end of lib/bootstrap.sh).
+// supports. hooks/actual-hook.sh exports the same variable.
 // A manifest that cannot be read sends none, which the CLI treats as a plugin
 // too old to say.
 async function cliEnv($) {
@@ -626,7 +626,7 @@ async function readEnvSettings($) {
 }
 
 // The rules directory to govern against. This has to agree with
-// bootstrap.sh's rules_dir() exactly, not approximately: brief memory is keyed
+// the CLI's hook rules_dir (`actual hook`) exactly, not approximately: brief memory is keyed
 // on session_id + agent_id + rules_dir, so any divergence means one read
 // briefs twice -- and in a monorepo the mod also governs against the wrong
 // rule set. Measured on a fixture whose root and subproject rule sets both
@@ -658,7 +658,7 @@ async function readEnvSettings($) {
 // So the mod asks git the same question the hook asks, and applies the same
 // rule: when CLAUDE_PROJECT_DIR and the git toplevel are nested, the deeper
 // path is the more specific context and wins; otherwise the active checkout
-// does. See resolve_repo_root in bootstrap.sh for why each case is that way.
+// does. See repo_root in actual-cli's hook context for why each case is that way.
 // One git spawn per session and project root, cached. `/cd` and a worktree
 // move change $.session.root() and a shell `cd` does not, so only a real move
 // asks again.
@@ -869,8 +869,8 @@ async function resolveRulesDir($, sessionId, cwd) {
   return `${root.replace(/\/+$/, '')}/.actual/rules`;
 }
 
-// The rules directory, but only when it holds a rule file -- rules_present in
-// bootstrap.sh, counting the same way: top-level regular files that are not
+// The rules directory, but only when it holds a rule file -- rule_files in
+// actual-cli's hook context, counting the same way: top-level regular files that are not
 // symlinks (the CLI skips symlinks and cannot read a directory or FIFO as a
 // rule), whose name ends in .md in any case and is more than `.md` (the CLI's
 // is_markdown). A listing's `kind` does not
@@ -971,7 +971,7 @@ async function budgetLine($, sessionId, cap) {
   }
 }
 
-// The switches the shell hooks honour (lib/bootstrap.sh), read through $.env so
+// The switches `actual hook` honours, read through $.env so
 // a test can set them. Each is an ACTUAL_* variable or a userConfig row, the
 // variable winning in both directions; only a row saved as false turns one off.
 // ACTUAL_CLI_SUBPROCESS is not an opt-out but a recursion guard: actual-cli
@@ -1249,19 +1249,19 @@ const OUTCOME_LABELS = {
 
 const PANE = 'rules-brief';
 
-// Set on a PostToolUse:Read event this mod is briefing, so hooks/rules-brief.sh
+// Set on a PostToolUse:Read event this mod is briefing, so the brief hook
 // stands down for it. Read only: PreToolUse uses ACTUAL_SKILL_MOD_SESSION
-// instead. The hook matches the literal bytes, so a rename here must be made
-// there too.
+// instead. The CLI reads this field (mod_briefs in `actual hook`), so a
+// rename here must be made there too.
 const STAND_DOWN_FIELD = 'actual_rules_brief_by_mod';
 
 // The tools briefed as a reminder when written, and the ones whose
-// PreToolUse registration of rules-brief.sh this mod stands down. Exactly the
+// PreToolUse brief hook this mod stands down. Exactly the
 // CLI's own list: NotebookEdit names its file as notebook_path and the CLI
 // does not answer it.
 const WRITE_TOOLS = ['Edit', 'Write'];
 
-// The session this load of the module last announced to rules-brief.sh,
+// The session this load of the module last announced to the brief hook,
 // through the ACTUAL_SKILL_MOD_SESSION variable the hook compares with its own
 // session_id. A hot reload starts it over, which costs one repeated set.
 let announced;
@@ -1525,7 +1525,7 @@ async function overrideDialogOn($, options) {
   return options.overrideDialog !== false;
 }
 
-// Unattended mode, as plan-approval.sh reads it: ACTUAL_UNATTENDED=on or =off,
+// Unattended mode, as `actual hook permission_request` reads it: ACTUAL_UNATTENDED=on or =off,
 // or the `unattended` userConfig row when the variable is unset. Off by default.
 async function unattendedOn($, options) {
   const env = await $.env.get('ACTUAL_UNATTENDED');
@@ -1587,7 +1587,7 @@ async function askAboutDenial($, gate, reason, options) {
 }
 
 export function register(on, options = {}) {
-  // The plan gate is plan-gate.sh on PreToolUse:ExitPlanMode, and its answer is
+  // The plan gate is `actual hook before_tool` on PreToolUse:ExitPlanMode, and its answer is
   // what next resolves to: a deny raises the override dialog
   // (override-dialog.js). Every failure there leaves the answer as it was.
   on('classic.PreToolUse', { tool: 'ExitPlanMode' }, async ($, e, next) => {
@@ -1631,7 +1631,7 @@ export function register(on, options = {}) {
     }
   });
 
-  // The implementation gate is impl-gate.sh on Stop; a block is its denial.
+  // The implementation gate is `actual hook turn_end` on Stop; a block is its denial.
   on('classic.Stop', async ($, e, next) => {
     const r = await next(e);
     void reportCheck($);
@@ -1696,7 +1696,7 @@ export function register(on, options = {}) {
   // session.start fires once per process and sees none of them.
   on('classic.SessionStart', async ($, e, next) => {
     // A compact or clear empties the context the budget guarded, so it starts
-    // over, as preflight.sh has the CLI forget what it briefed.
+    // over, as `actual hook session_start` has the CLI forget what it briefed.
     if (e.source === 'compact' || e.source === 'clear') {
       try {
         const sessionId = await $.session.id();
@@ -1745,7 +1745,7 @@ export function register(on, options = {}) {
   // either way, and so are the budget, the dedup record and the report row
   // -- which is the point: two implementations of one feature
   // produced four separate bugs where they computed the same key differently.
-  // hooks/rules-brief.sh is registered on PostToolUse:Read and does the same
+  // The brief hook is registered on PostToolUse:Read and does the same
   // job as this mod, for versions of Claude Code that cannot load a mod. Where
   // the mod does load, it stands the hook down rather than briefing beside it:
   // two deliveries of the same brief, one of them with no budget, no record
@@ -1755,7 +1755,7 @@ export function register(on, options = {}) {
   // every non-managed settings hook, so answering without calling next would
   // silence the person's own PostToolUse:Read hooks and every other plugin's
   // too. Instead the event goes on with STAND_DOWN_FIELD set, and
-  // rules-brief.sh exits on seeing it.
+  // the brief hook stands down on seeing it.
   //
   // Probed on 2.1.287: settings hooks run inside this mod's tool.call next(e),
   // before the mod briefs, so the hook would otherwise always brief first; and
@@ -1785,7 +1785,7 @@ export function register(on, options = {}) {
       try {
         await announce($, options);
       } catch {
-        // rules-brief.sh briefs beside the mod: a duplicate, not a failure.
+        // The brief hook briefs beside the mod: a duplicate, not a failure.
       }
     }
     return next(e);

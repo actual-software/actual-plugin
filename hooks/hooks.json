@@ -22,7 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/turn-start.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/actual-hook.sh turn_start",
             "timeout": 10
           }
         ]
@@ -34,7 +34,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/plan-gate.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/actual-hook.sh before_tool",
             "timeout": 200,
             "statusMessage": "Checking plan against architecture rules..."
           }
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/report-use-allow.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/actual-hook.sh before_tool",
             "timeout": 5
           }
         ]
@@ -67,7 +67,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/plan-approval.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/actual-hook.sh permission_request",
             "timeout": 60
           }
         ]
@@ -90,7 +90,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/impl-gate.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/actual-hook.sh turn_end",
             "timeout": 200,
             "statusMessage": "Checking implementation against architecture rules..."
           }
@@ -102,7 +102,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/session-end.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/actual-hook.sh session_end",
             "timeout": 1
           }
         ]
