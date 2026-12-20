@@ -2,8 +2,8 @@
 # install-cli.sh - Install the actual CLI when it is missing, as a session starts.
 #
 # Shared by every adapter of this plugin: actual-hook.sh runs it as a Claude
-# Code or Codex session starts, and an adapter for another agent runs the same
-# file. It stands
+# Code or Codex session starts, and amp/actual.ts carries a copy it runs as an
+# Amp thread starts (amp/embed-installer.mjs writes it). It stands
 # alone (it sources nothing), and needs only bash 3.2+, curl, tar, and
 # sha256sum or shasum. Once installed, the CLI keeps itself up to date
 # (`actual update --auto`), so this only ever installs.
