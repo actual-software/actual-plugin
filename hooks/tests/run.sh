@@ -350,6 +350,11 @@ GOOD_SHA=$(sha256sum "${INST}/good.tar.gz" 2>/dev/null || shasum -a 256 "${INST}
 GOOD_SHA=${GOOD_SHA%% *}
 BROKEN_SHA=$(sha256sum "${INST}/broken.tar.gz" 2>/dev/null || shasum -a 256 "${INST}/broken.tar.gz")
 BROKEN_SHA=${BROKEN_SHA%% *}
+# A CLI that runs but predates actual hook.
+( cd "${INST}/pkg" && mkdir -p o && printf '#!/usr/bin/env bash\n[ "$1" = --version ] && { echo "actual 0.24.0"; exit 0; }\necho "error: unrecognized subcommand hook" >&2; exit 2\n' > o/actual \
+  && chmod +x o/actual && tar -czf "${INST}/old.tar.gz" -C o actual )
+OLD_SHA=$(sha256sum "${INST}/old.tar.gz" 2>/dev/null || shasum -a 256 "${INST}/old.tar.gz")
+OLD_SHA=${OLD_SHA%% *}
 # The hooks, with the linux-x64 pin set to $1.
 inst_hooks() {
   rm -rf "${INST}/hooks"
@@ -520,6 +525,17 @@ else
     && [ "$(agent_path)" = "${INST_HOME}/.local/bin/actual" ] \
     && pass "a later session: the CLI in ~/.local/bin answers and joins the agent's PATH, with no install" \
     || fail "a later session with the CLI in ~/.local/bin" "agent=[$(agent_path)] out=$(cat "${WORK}/out")"
+
+  # An install the plugin then refuses as too old still says where it went.
+  inst_hooks "$OLD_SHA"
+  serve old.tar.gz
+  ah_install "$WITH_RULES"
+  case "$(out .systemMessage)" in
+    "${OFF_PATH_NOTE} This Actual plugin needs actual CLI 0.25.0 or later."*"ask it to fix this for you.") pass "adapter: an installed CLI it refuses as too old still says where it went" ;;
+    *) fail "the install note with a refused CLI" "out=$(cat "${WORK}/out")" ;;
+  esac
+  inst_hooks "$GOOD_SHA"
+  serve good.tar.gz
 
   ah_install "$WITH_RULES" ACTUAL_HOOKS=off
   [ ! -s "${WORK}/out" ] && [ ! -e "${INST}/curl-calls" ] && [ ! -e "${INST_HOME}/.local/bin/actual" ] \

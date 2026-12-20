@@ -185,8 +185,10 @@ case "$kind" in
     fi
     ;;
   session_start)
-    # On a system with no build, the agent can't fix it either.
+    # On a system with no build, the agent can't fix it either. A CLI just
+    # installed but refused still says where it went.
     [ "$install_status" -ne 3 ] && problem="${problem} Your prompts still reach the agent, so you can also ask it to fix this for you."
+    [ "$install_status" -eq 0 ] && problem="${install_note} ${problem}"
     printf '{"systemMessage":%s}\n' "$(json "$problem")"
     ;;
 esac
