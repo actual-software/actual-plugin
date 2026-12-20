@@ -12,7 +12,7 @@ metadata:
       - .claude-plugin/**
       - .codex-plugin/**
       - commands/**
-      - hooks/override-dialog.js
+      - hooks/register.js
       - hooks/actual-hook.sh
 ---
 
@@ -34,7 +34,7 @@ Deciders: actual-skill maintainers
 1. MUST: The plugin id is `actual`, the marketplace id is `actual-ai` and the repository is `actual-software/actual-plugin`, and the marketplace entry and both plugin.json files carry the same plugin name. The diff shows this in `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`.
 2. MUST_NOT: A change renames the plugin id, the marketplace id or the repository unless a new ADR supersedes this one.
 3. MUST_NOT: A change renames the identifiers that only share the old strings: the CLI's own name `actual-cli` (its crate, telemetry source and user agent), the web app's CLI sign-in client id, the cache folder `~/.cache/actual-skill`, the Codex override command `actual override` and the ClawHub variant.
-4. MUST: The plugin shows its override command as `/actual:override`, and the CLI's runtime text names only the bare `/override`, so no CLI release depends on the plugin id. The plugin passes its command to the CLI at run time (`actual hook --override-command /actual:override`), and the CLI puts it only in the closing sentence of a deny. The diff shows the bare form in every prompt `hooks/override-dialog.js` passes to `check-override`, and `--override-command /actual:override` in `hooks/actual-hook.sh`.
+4. MUST: The plugin shows its override command as `/actual:override`, and the CLI's runtime text names only the bare `/override`, so no CLI release depends on the plugin id. The plugin passes its command to the CLI at run time (`--override-command /actual:override`), and the CLI puts it only where it tells the user what to type: the closing sentence of a deny, and the dialog questions and typed-override replies `actual check-override` gives the plugin. The diff shows `--override-command /actual:override` in `hooks/actual-hook.sh` and in each `check-override` call that `hooks/register.js`'s dialog loop and typed override make.
 
 ## Rationale
 
@@ -57,5 +57,5 @@ Negative:
 ## References
 
 - `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`
-- `hooks/override-dialog.js`, `hooks/plan-gate.sh` and `hooks/impl-gate.sh`
+- `hooks/actual-hook.sh` and `hooks/register.js`
 - https://docs.actual.ai
