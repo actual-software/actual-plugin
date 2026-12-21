@@ -8,7 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The plugin can give your agent the actual CLI's read-only checks as MCP tools: `impl_check`, `plan_check`, `rules_list`, `adr_list` and `stats`, served by `actual mcp`. None of them writes. It's off by default; turn on the `mcpServer` row under `/plugin`, or set `ACTUAL_MCP=on`. It needs a CLI with `actual mcp`. See [MCP server](https://docs.actual.ai/plugin/mcp)
 - With the Actual CLI release after 0.24.0, plan checks skip decisions written only for languages your plan doesn't touch. Your agent ends each implementation plan with a line such as `Languages: [typescript, sql]`, naming the languages of the files it will create or edit, and the check also counts the files the plan names. Before you approve a plan, check the line: if it leaves out a language the plan will edit, ask your agent to fix it. Otherwise the plan isn't checked against that language's decisions, though the check at the end of each turn still applies them. The agent is asked for the line only while the plan check is on, in Claude Code and Codex. See [Decisions and rule files](https://docs.actual.ai/concepts/decisions-and-rule-files#languages)
+
+### Changed
+- The plugin no longer approves `actual rules report-use` for your agent unless you turn that on. After a turn that changed files, the agent reports which ADRs it used with that command, and the plugin used to answer Claude Code's or Codex's permission check for it, past your own permission settings. Now the command goes through your settings like any other: approve it, add it to your allow list, or turn on the `reportUseAllow` row under `/plugin` (or set `ACTUAL_REPORT_USE_ALLOW=on`) to have the plugin approve it as before. (#158) See [Settings](https://docs.actual.ai/plugin/settings)
+- The plugin no longer runs `actual update --auto` when a session starts unless you turn that on. That update upgrades the CLI and the plugin with nobody asked; with Actual CLI 0.24.0 or later it checks the plugin update against the release Actual signed, and your agent tells you if it doesn't match (#141). Turn on the `autoUpdate` row under `/plugin`, or set `ACTUAL_AUTO_UPDATE=on`, to update at each session start as before; otherwise run `actual update` yourself. (#159) See [Settings](https://docs.actual.ai/plugin/settings)
 
 ## [3.8.0] - 2026-12-18
 

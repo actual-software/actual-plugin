@@ -28,6 +28,7 @@ A change to anything under these paths changes what runs in a session, so it nee
 - `.claude-plugin/`
 - `.codex-plugin/`
 - `assets/`, which the Codex manifest names for its logo
+- `.mcp.json`, which registers the MCP server (`hooks/mcp-server.sh`)
 
 When the plugin gains another component either agent loads, such as an `agents/` directory or a `.mcp.json`, add its path to this list. Everything else, including the tests that sit under `hooks/` (`hooks/tests/` and the `*.test.ts` files) and the docs, changes nothing that runs in a session.
 
