@@ -92,11 +92,23 @@ diagnose_with ACTUAL_IMPL_CHECK=ON
 check "invalid value is ignored" "ignored: accepts on/off" "ACTUAL_IMPL_CHECK=ON turns"
 check "invalid value leaves the check on" "No checks are switched off in this shell" "turns off:"
 
-diagnose_with ACTUAL_RULES_BRIEF=yes ACTUAL_ADR_REFRESH_EVERY=soon
+diagnose_with ACTUAL_RULES_BRIEF=yes ACTUAL_RULES_BRIEF_LIMIT=soon
 check "off-only switch names what it accepts" "ignored: accepts off" "turns off: rule briefing"
 check "count switch names what it accepts" "ignored: accepts a whole number" "turns off: rule briefing"
 check "the table doesn't show a count that doesn't parse" "set (not shown)  ignored: accepts a whole number" "  soon "
-check "a count that doesn't parse gets a note naming it" "[WARN] ACTUAL_ADR_REFRESH_EVERY=soon isn't a whole number, so it's ignored and the default stays in effect" "No such"
+check "a count that doesn't parse gets a note naming it" "[WARN] ACTUAL_RULES_BRIEF_LIMIT=soon isn't a whole number, so it's ignored and the default stays in effect" "No such"
+
+# The refresh interval is read as digits only on both hosts, so a fraction or a
+# negative is ignored everywhere, not used by Claude Code.
+diagnose_with ACTUAL_ADR_REFRESH_EVERY=soon
+check "seconds switch names what it accepts" "ignored: accepts whole seconds" "No such"
+check "seconds that don't parse get a note naming them" "[WARN] ACTUAL_ADR_REFRESH_EVERY=soon isn't a whole number of seconds, so it's ignored and the default stays in effect" "No such"
+diagnose_with ACTUAL_ADR_REFRESH_EVERY=1.5
+check "fractional seconds are ignored on both hosts" "[WARN] ACTUAL_ADR_REFRESH_EVERY=1.5 isn't a whole number of seconds" "used by Claude Code only"
+diagnose_with ACTUAL_ADR_REFRESH_EVERY=-5
+check "negative seconds are ignored on both hosts" "[WARN] ACTUAL_ADR_REFRESH_EVERY=-5 isn't a whole number of seconds" "used by Claude Code only"
+diagnose_with ACTUAL_ADR_REFRESH_EVERY=0
+check "zero seconds is used and gets no note" "ACTUAL_ADR_REFRESH_EVERY               0 " "isn't a whole number of seconds"
 
 diagnose_with ACTUAL_RULES_BRIEF_LIMIT=ten ACTUAL_RULES_BRIEF_MIN_SCORE=high
 check "a briefing limit that doesn't parse gets a note" "[WARN] ACTUAL_RULES_BRIEF_LIMIT=ten isn't a whole number, so it's ignored and the default stays in effect" "No such"
@@ -165,5 +177,13 @@ ACTUAL_TOKENS|on-off|off|-|-|a switch one letter from ACTUAL_TOKEN\""
 } > "$WORK/skill-copy/switches.sh"
 output=$(cd "$WORK/repo" && env ACTUAL_TOKEN=tok-xyz ACTUAL_TOKENZ=on bash "$WORK/skill-copy/diagnose.sh")
 check "a name the CLI reads gets no note, even near a switch" "ACTUAL_TOKENZ isn't one of the plugin's switches. Did you mean ACTUAL_TOKENS?" "ACTUAL_TOKEN isn't"
+
+# The same for the CLI's plugin-release override, new in CLI 0.24.0.
+{ cat "$ROOT/skills/actual/scripts/switches.sh"
+  printf '%s\n' "PLUGIN_SWITCHES=\"\$PLUGIN_SWITCHES
+ACTUAL_PLUGIN_RELEASES_URLS|on-off|off|-|-|a switch one letter from ACTUAL_PLUGIN_RELEASES_URL\""
+} > "$WORK/skill-copy/switches.sh"
+output=$(cd "$WORK/repo" && ACTUAL_PLUGIN_RELEASES_URL=https://example.invalid/releases bash "$WORK/skill-copy/diagnose.sh")
+check "the CLI's plugin-release override gets no note" "Plugin Settings" "ACTUAL_PLUGIN_RELEASES_URL isn't"
 
 [ "$failures" -eq 0 ]

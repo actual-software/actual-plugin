@@ -132,6 +132,15 @@ switch_effect() {
         SETTING_EFFECT="ignored: accepts a whole number"
       fi
       ;;
+    seconds:*)
+      # adr_refresh_stamp in hooks/lib/bootstrap.sh reads digits only, on
+      # both hosts, and uses the default for anything else.
+      if [[ $value =~ ^[0-9]+$ ]]; then
+        SETTING_EFFECT="$value"
+      else
+        SETTING_EFFECT="ignored: accepts whole seconds"
+      fi
+      ;;
     score:*)
       if [[ $value =~ $number ]]; then
         SETTING_EFFECT="$value"
@@ -224,18 +233,23 @@ done <<< "$PLUGIN_SWITCHES"
 info "A /plugin row is set in Claude Code and isn't visible to this script."
 info "A variable set in this shell wins over its row; Codex has no rows."
 
-# A number setting that doesn't parse never reaches the CLI (is_count and
-# is_score in hooks/lib/bootstrap.sh), so the default stays in effect. The value
-# is named only when it is a short word or short number-like text, since a
-# setting can hold anything, and a mix of letters and digits could be a secret.
+# A number setting that doesn't parse is never used (is_count and is_score
+# in hooks/lib/bootstrap.sh, and adr_refresh_stamp there for seconds), so the
+# default stays in effect. The value is named only when it is a short word or
+# short number-like text, since a setting can hold anything, and a mix of
+# letters and digits could be a secret.
 while IFS='|' read -r name accepts default row flag what; do
-  case "$accepts" in count|score) ;; *) continue ;; esac
+  case "$accepts" in count|seconds|score) ;; *) continue ;; esac
   value="${!name:-}"
   [ -n "$value" ] || continue
   switch_effect "$value" "$accepts" "$default"
   case "$SETTING_EFFECT" in ignored:*) ;; *) continue ;; esac
   if [[ $value =~ ^([A-Za-z]{1,12}|[0-9.,+-]{1,12})$ ]]; then shown="$name=$value"; else shown="$name (value not shown)"; fi
-  if [ "$accepts" = count ]; then kind="a whole number"; else kind="a number"; fi
+  case "$accepts" in
+    count) kind="a whole number" ;;
+    seconds) kind="a whole number of seconds" ;;
+    *) kind="a number" ;;
+  esac
   warn "$shown isn't $kind, so it's ignored and the default stays in effect"
 done <<< "$PLUGIN_SWITCHES"
 
