@@ -90,32 +90,12 @@ check_env_var "ACTUAL_API_URL"
 # isn't set here follows its /plugin row, if it has one; Claude Code hands those
 # rows to the hooks alone, so this script can't see them and never guesses.
 #
-# One line per switch: name|accepts|default|/plugin row|value that turns a check
-# off or approves for the user (- for none)|what it controls. accepts is on-off, off (only
-# "off" does anything; "on" is the same as unset), count (whole number), score
-# (decimal number) or path. Keep it in step with hooks/lib/bootstrap.sh,
-# hooks/rules-brief.sh and hooks/register.js, which read these variables.
-PLUGIN_SWITCHES='ACTUAL_HOOKS|on-off|on|allHooks|off|all of the plugin'"'"'s hooks, both checks included
-ACTUAL_PLAN_GATE|off|on|-|off|all of the plugin'"'"'s hooks (old name for ACTUAL_HOOKS)
-ACTUAL_PLAN_CHECK|on-off|on|planCheck|off|the plan check
-ACTUAL_IMPL_CHECK|on-off|on|implCheck|off|the check of each turn'"'"'s changes
-ACTUAL_UNATTENDED|on-off|off|unattended|on|approving plans for an agent nobody is watching
-ACTUAL_RULES_BRIEF|off|on|-|off|rule briefing on reads and writes
-ACTUAL_RULES_BRIEF_READS|on-off|on|briefReads|off|rule briefing on file reads
-ACTUAL_RULES_BRIEF_WRITES|on-off|on|briefWrites|off|rule briefing on file writes
-ACTUAL_OVERRIDE_DIALOG|on-off|on|overrideDialog|-|asking you how to handle a denial
-ACTUAL_CODEX_PICKER|off|on|-|-|Codex only: a denial'"'"'s choices shown as a picker
-ACTUAL_GATE_RANK|off|on|-|-|ranking the rules before each check'"'"'s judge
-ACTUAL_PRINT_MODE|on-off|auto|-|-|treating the session as claude -p at the end of a turn
-ACTUAL_ADR_REFRESH|off|on|-|-|refreshing the rule files before checks and briefing
-ACTUAL_ADR_REFRESH_EVERY|count|300|-|-|seconds between refreshes on tool calls
-ACTUAL_RULES_BRIEF_NOTICE|off|on|-|-|Codex only: the line that says what a brief carried
-ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS|count|48000|maxSessionChars|0|characters briefed per session (0 turns briefing off)
-ACTUAL_RULES_BRIEF_LIMIT|count|CLI default|limit|-|decisions per brief
-ACTUAL_RULES_BRIEF_RULES_PER_DECISION|count|CLI default|rulesPerDecision|-|rules per decision in a brief
-ACTUAL_RULES_BRIEF_MAX_CHARS|count|CLI default|maxChars|-|characters per brief
-ACTUAL_RULES_BRIEF_MIN_SCORE|score|repository default|minScore|-|lowest rule score a brief keeps
-ACTUAL_RULES_DIR|path|.actual/rules|-|-|the rules directory the checks and briefing read'
+# The switch table, shared with whatever else describes the switches.
+switch_table="$(dirname "${BASH_SOURCE[0]:-$0}")/switches.sh"
+PLUGIN_SWITCHES=""
+OTHER_ACTUAL_NAMES=""
+# shellcheck source=switches.sh
+[ -f "$switch_table" ] && . "$switch_table"
 
 # Whether value $1 is safe to print: on, off, true, false, yes or no in any case,
 # or a short number. Anything else could be a path or a token.
@@ -152,6 +132,15 @@ switch_effect() {
         SETTING_EFFECT="ignored: accepts a whole number"
       fi
       ;;
+    seconds:*)
+      # adr_refresh_stamp in hooks/lib/bootstrap.sh reads digits only, on
+      # both hosts, and uses the default for anything else.
+      if [[ $value =~ ^[0-9]+$ ]]; then
+        SETTING_EFFECT="$value"
+      else
+        SETTING_EFFECT="ignored: accepts whole seconds"
+      fi
+      ;;
     score:*)
       if [[ $value =~ $number ]]; then
         SETTING_EFFECT="$value"
@@ -163,8 +152,38 @@ switch_effect() {
   esac
 }
 
+# Edit distance between $1 and $2, in EDIT_DISTANCE; 3 or more counts as 3.
+edit_distance() {
+  local a="$1" b="$2" i j cost best step
+  local -a row next
+  if [ $(( ${#a} - ${#b} )) -gt 2 ] || [ $(( ${#b} - ${#a} )) -gt 2 ]; then
+    EDIT_DISTANCE=3
+    return 0
+  fi
+  for ((j = 0; j <= ${#b}; j++)); do row[j]=$j; done
+  for ((i = 1; i <= ${#a}; i++)); do
+    next=("$i")
+    for ((j = 1; j <= ${#b}; j++)); do
+      cost=1
+      if [ "${a:i-1:1}" = "${b:j-1:1}" ]; then cost=0; fi
+      best=$((row[j - 1] + cost))
+      step=$((row[j] + 1))
+      if [ "$step" -lt "$best" ]; then best=$step; fi
+      step=$((next[j - 1] + 1))
+      if [ "$step" -lt "$best" ]; then best=$step; fi
+      next[j]=$best
+    done
+    row=("${next[@]}")
+  done
+  EDIT_DISTANCE=${row[${#b}]}
+  if [ "$EDIT_DISTANCE" -gt 3 ]; then EDIT_DISTANCE=3; fi
+}
+
 section "Plugin Settings"
 
+if [ -z "$PLUGIN_SWITCHES" ]; then
+  warn "The switch table, $switch_table, is missing, so the plugin's settings can't be listed"
+else
 switched_off=0
 printf "  Switched off, or approving plans for you, in this shell:\n"
 while IFS='|' read -r name accepts default row flag what; do
@@ -213,6 +232,51 @@ while IFS='|' read -r name accepts default row flag what; do
 done <<< "$PLUGIN_SWITCHES"
 info "A /plugin row is set in Claude Code and isn't visible to this script."
 info "A variable set in this shell wins over its row; Codex has no rows."
+
+# A number setting that doesn't parse is never used (is_count and is_score
+# in hooks/lib/bootstrap.sh, and adr_refresh_stamp there for seconds), so the
+# default stays in effect. The value is named only when it is a short word or
+# short number-like text, since a setting can hold anything, and a mix of
+# letters and digits could be a secret.
+while IFS='|' read -r name accepts default row flag what; do
+  case "$accepts" in count|seconds|score) ;; *) continue ;; esac
+  value="${!name:-}"
+  [ -n "$value" ] || continue
+  switch_effect "$value" "$accepts" "$default"
+  case "$SETTING_EFFECT" in ignored:*) ;; *) continue ;; esac
+  if [[ $value =~ ^([A-Za-z]{1,12}|[0-9.,+-]{1,12})$ ]]; then shown="$name=$value"; else shown="$name (value not shown)"; fi
+  case "$accepts" in
+    count) kind="a whole number" ;;
+    seconds) kind="a whole number of seconds" ;;
+    *) kind="a number" ;;
+  esac
+  warn "$shown isn't $kind, so it's ignored and the default stays in effect"
+done <<< "$PLUGIN_SWITCHES"
+
+# Names only: ${!ACTUAL_@} expands to the names of the ACTUAL_* variables this
+# script inherited. A value could be a token, so none is read here. A name that
+# no switch and nothing else uses, and that is a typo or two from a switch, gets
+# a note naming that switch. Any other name could be the user's own.
+switch_names=" "
+while IFS='|' read -r name _; do switch_names="$switch_names$name "; done <<< "$PLUGIN_SWITCHES"
+known_names="$switch_names $(printf '%s' "$OTHER_ACTUAL_NAMES" | tr '\n' ' ') "
+for name in ${!ACTUAL_@}; do
+  case "$name" in ACTUAL_TEST_*|ACTUAL_CLI_TEST_*) continue ;; esac
+  case "$known_names" in *" $name "*) continue ;; esac
+  suggestion=""
+  closest=3
+  for known in $switch_names; do
+    edit_distance "$name" "$known"
+    if [ "$EDIT_DISTANCE" -lt "$closest" ]; then
+      closest=$EDIT_DISTANCE
+      suggestion=$known
+    fi
+  done
+  if [ -n "$suggestion" ]; then
+    warn "$name isn't one of the plugin's switches. Did you mean $suggestion?"
+  fi
+done
+fi
 
 # --- Section 6: Configuration ---
 
@@ -332,5 +396,5 @@ fi
 
 section "Diagnostic Complete"
 info "Review [FAIL] items above for issues to resolve."
-info "[WARN] items switch a check off or approve plans for you; change them only if that isn't what you want."
+info "[WARN] items switch a check off or approve plans for you, or name a setting that is ignored or misspelled; change them only if that isn't what you want."
 info "For detailed error help, see references/error-catalog.md"
