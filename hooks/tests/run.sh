@@ -4281,6 +4281,27 @@ if [ "$st" = 0 ] && printf '%s' "$ctx" | grep -qF "records decisions in another 
 else
   fail "the normalize recommendation did not reach the agent as an offer of adr-bootstrap's conversion" "status=$st ctx=$ctx"
 fi
+# ACTUAL_BOOTSTRAP_OFFER=off: someone who works across many checkouts without
+# ADRs gets no adr-bootstrap offer, while the refresh's other news still arrives.
+rm -rf "${WORK}/cache"
+st=$(run_hook "${HOOKS_DIR}/turn-start.sh" "$TS_PAYLOAD" "$REPO_NO_RULES" ACTUAL_TEST_REFRESH=bootstrap ACTUAL_BOOTSTRAP_OFFER=off)
+ctx=$(prompt_context)
+if [ "$st" = 0 ] && ! printf '%s' "$ctx" | grep -qF "adr-bootstrap" \
+   && ! printf '%s' "$ctx" | grep -qF "No decision under docs/adr/ governs yet."; then
+  pass "ACTUAL_BOOTSTRAP_OFFER=off: the adr-bootstrap recommendation is not passed on"
+else
+  fail "ACTUAL_BOOTSTRAP_OFFER=off still passed on the adr-bootstrap recommendation" "status=$st ctx=$ctx"
+fi
+rm -rf "${WORK}/cache"
+st=$(run_hook "${HOOKS_DIR}/turn-start.sh" "$TS_PAYLOAD" "$REPO_NO_RULES" ACTUAL_TEST_REFRESH=normalize ACTUAL_BOOTSTRAP_OFFER=off)
+ctx=$(prompt_context)
+if [ "$st" = 0 ] && printf '%s' "$ctx" | grep -qF "records decisions in another format" \
+   && printf '%s' "$ctx" | grep -qF "so don't offer it" \
+   && ! printf '%s' "$ctx" | grep -qF "convert them with the adr-bootstrap skill"; then
+  pass "ACTUAL_BOOTSTRAP_OFFER=off: the normalize news still arrives, without the offer"
+else
+  fail "ACTUAL_BOOTSTRAP_OFFER=off lost the normalize news or kept the offer" "status=$st ctx=$ctx"
+fi
 run_hook "${HOOKS_DIR}/turn-start.sh" "$TS_PAYLOAD" "$REPO_WITH_RULES" ACTUAL_TEST_REFRESH=quoted >/dev/null
 if jq -e . < "${WORK}/out" >/dev/null 2>&1 \
    && prompt_context | grep -qxF '  docs/adr/0002 "draft".md: It has no ADR header.'; then

@@ -263,6 +263,17 @@ brief_off() {
   esac
 }
 
+# Offers of the adr-bootstrap skill that the ADR refresh's recommendation would
+# otherwise bring (adr_refresh_news). ACTUAL_BOOTSTRAP_OFFER=off drops them:
+# a recommendation of adr-bootstrap is not passed on at all, and one of
+# normalize is passed on without the offer. The refresh itself still runs, and
+# its other news still reaches the agent. For people who work across many
+# repositories or worktrees without ADRs, where the recommendation comes once
+# for each new checkout.
+bootstrap_offer_off() {
+  [ "${ACTUAL_BOOTSTRAP_OFFER:-on}" = "off" ]
+}
+
 # True when a SessionStart envelope ($1) names source $2. A substring match with
 # whitespace dropped, like is_deny_decision, so nothing parses JSON.
 session_source_is() {
@@ -911,6 +922,12 @@ adr_refresh_news() {
     fi
     msg=$(extract_json_string_field "$report" message) || continue
     [ -n "$msg" ] || continue
+    # The adr-bootstrap recommendation's message is nothing but the offer, so
+    # with offers off it is dropped whole (see bootstrap_offer_off).
+    if bootstrap_offer_off \
+       && [ "$(extract_json_string_field "$report" recommendation)" = adr-bootstrap ]; then
+      continue
+    fi
     case "$seen" in *$'\n'"$msg"$'\n'*) continue ;; esac
     seen="${seen}${msg}"$'\n'
     body="${body:+${body}\\n\\n}${msg}"
@@ -952,7 +969,11 @@ EOF
       text="${text}\\n\\n$(json_escape "The adr-bootstrap skill it names sets up this repository's ADRs: it converts any it finds in another ADR tool's folder after one question, then asks whether to draft a first set for what they don't cover. Ask the user once, at the end of your next reply, whether they want it, and start it only if they say yes. After a no, don't offer it again this session.")"
       ;;
     normalize)
-      text="${text}\\n\\n$(json_escape "The files it lists are ADRs in another format, which no check reads yet. Offer once, at the end of your next reply, to convert them with the adr-bootstrap skill, and start it only if they say yes. It converts the ones the CLI reads on its own after one question, goes through the rest with the user, then asks whether to draft ADRs for what they don't cover, so it never drafts these files again beside the originals. After a no, don't offer it again this session.")"
+      if bootstrap_offer_off; then
+        text="${text}\\n\\n$(json_escape "The user has turned off offers of the adr-bootstrap skill (ACTUAL_BOOTSTRAP_OFFER=off), so don't offer it, though the refresh names it. Run it only if they ask for it.")"
+      else
+        text="${text}\\n\\n$(json_escape "The files it lists are ADRs in another format, which no check reads yet. Offer once, at the end of your next reply, to convert them with the adr-bootstrap skill, and start it only if they say yes. It converts the ones the CLI reads on its own after one question, goes through the rest with the user, then asks whether to draft ADRs for what they don't cover, so it never drafts these files again beside the originals. After a no, don't offer it again this session.")"
+      fi
       ;;
   esac
   printf '%s' "${text}\\n\\n$(json_escape "Pass this on to the user in your next reply, briefly and in your own words, then carry on with what they asked. Don't edit docs/adr/ or .actual/rules/ because of it unless they ask you to.")"
