@@ -188,7 +188,7 @@ const rule = (key: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 })
 const QUESTION =
-  'Your changes break an architecture decision: "API calls go through the shared http client".\n' +
+  'The changes in this working tree break an architecture decision: "API calls go through the shared http client".\n' +
   '  \u2717 MUST NOT: call fetch directly. (R-961C2B52-001)  src/api/orders.ts:42\nWhat should happen?'
 
 for (const url of [
@@ -231,7 +231,7 @@ for (const [label, listing] of [
       answers: [null],
     })
     await $.classic.Stop({ stop_hook_active: false } as any)
-    expect(w.asked[0].question).toBe('Your changes break 1 rule: R-961C2B52-001. What should happen?')
+    expect(w.asked[0].question).toBe('The changes in this working tree break 1 rule: R-961C2B52-001. What should happen?')
   })
 }
 
@@ -577,9 +577,13 @@ test('the implementation gate asks about the changes, and an override lets the t
   ])
 })
 
+// The CLI's line, newer than 0.23.0, about another writer's uncommitted lines.
+const SHARED_CHECKOUT = "Other people or agents may have uncommitted work in this checkout. If a quoted line is not one you changed in this task, don't edit or revert it: tell the user which lines may be someone else's work and ask what to do. Lines you changed in this task you still fix."
+const IMPL_REVISED = `${SHARED_CHECKOUT} A revised working tree is re-checked automatically.`
+
 test('the implementation gate: revise keeps the turn going with the choice', async ($, on) => {
   world(on, {
-    stopBlock: () => denyText(['R-HDR-001'], 'A revised change is re-checked automatically.'),
+    stopBlock: () => denyText(['R-HDR-001'], IMPL_REVISED),
     blocking: keys('R-HDR-001'),
     answers: ['Fix it: Claude changes the code to follow your ADRs (Recommended)'],
   })
@@ -588,6 +592,30 @@ test('the implementation gate: revise keeps the turn going with the choice', asy
   expect(out.block).toContain('replaces any earlier instruction about these rules, such as to build it exactly as asked')
   expect(out.block).toContain('ask them with AskUserQuestion before you end your turn')
   expect(out.block).not.toContain('/actual:override')
+  // The check judges the whole working tree, which can hold another writer's
+  // lines: the note outranks earlier instructions, so it names only the
+  // agent's own lines and keeps others' (actual-cli#1179).
+  expect(out.block).toContain('Change the lines you changed in this task to satisfy every rule above.')
+  expect(out.block).toContain("If a quoted line is not one you changed in this task, don't edit or revert it")
+  expect(out.block).not.toContain('Change the code to satisfy')
+  expect(out.block).not.toContain('or not to change it')
+  // The CLI's own line survives the note that replaces the override sentence.
+  expect(out.block).toContain(SHARED_CHECKOUT)
+})
+
+test('the implementation gate: a typed answer keeps others\' lines alone too', async ($, on) => {
+  world(on, {
+    stopBlock: () => denyText(['R-HDR-001'], IMPL_REVISED),
+    blocking: keys('R-HDR-001'),
+    answers: ['just make the check pass'],
+  })
+  const out: any = await $.classic.Stop({ stop_hook_active: false } as any)
+  expect(out.block).toContain('they typed "just make the check pass"')
+  // The plugin's own note says it, for CLIs that don't (0.23.0 and older).
+  expect(out.block).toContain("do not suggest an override. If a quoted line is not one you changed in this task, don't edit or revert it")
+  expect(out.block).toContain(SHARED_CHECKOUT)
+  expect(out.block).not.toContain('/actual:override')
+  expect(out.block).toContain("If a quoted line is not one you changed in this task, don't edit or revert it")
 })
 
 // ── a check's outcome in the transcript ─────────────────────────────────────

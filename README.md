@@ -95,7 +95,7 @@ Optional:
   actual adr create "Use Postgres for storage" --policy "MUST: Services store relational data in Postgres."
   ```
 
-  Signed out, it writes the decision into `docs/adr/` as accepted, along with its rule file under `.actual/rules/`. Signed in, it saves the decision to Actual AI, and `actual adr refresh`, which the plugin runs for you, writes an accepted one's rule file; for a repository connected to GitHub, the sync pull request [app.actual.ai](https://app.actual.ai) opens also writes both files. `actual rules ls` lists the rule files the checks read and marks a draft as not enforced.
+  Signed out, it writes the decision into `docs/adr/` as accepted, along with its rule file under `.actual/rules/`. Signed in, it saves the decision to Actual AI, and `actual adr refresh`, which the plugin runs for you, writes an accepted one's rule file. `actual rules ls` lists the rule files the checks read and marks a draft as not enforced.
 
 From then on, every plan and every turn in that repository is checked against those decisions.
 

@@ -2669,8 +2669,10 @@ run_hook "${HOOKS_DIR}/preflight.sh" "$START_IN" "$REPO_WITH_RULES" ACTUAL_PLAN_
 c3=$(session_context)
 if printf '%s' "$c1" | grep -q "^Actual governance is active: .*accumulated diff" && ! printf '%s' "$c1" | grep -q "plan mode" \
    && printf '%s' "$c2" | grep -q "^Actual governance is active: .*plan mode" && ! printf '%s' "$c2" | grep -q "accumulated diff" \
-   && printf '%s' "$c3" | grep -q "switched off" && ! printf '%s' "$c3" | grep -q "governance is active"; then
-  pass "the session notice names only the checks that are on, and says when both are off"
+   && printf '%s' "$c3" | grep -q "switched off" && ! printf '%s' "$c3" | grep -q "governance is active" \
+   && printf '%s' "$c2" | grep -q "Make the last line of every implementation plan you present, inside the plan and outside any code block, read Languages: \[" \
+   && ! printf '%s' "$c1" | grep -q "Languages:" && ! printf '%s' "$c3" | grep -q "Languages:"; then
+  pass "the session notice names only the checks that are on, says when both are off, and asks for the plan's Languages: line only while the plan check is on"
 else
   fail "the session notice misstates which checks run" "plan-off=$c1 | impl-off=$c2 | both-off=$c3"
 fi

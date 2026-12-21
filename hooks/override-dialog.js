@@ -5,7 +5,7 @@
 //
 // The question comes with the denial itself:
 //
-//   Your changes break an architecture decision: "API calls go through the shared http client".
+//   The changes in this working tree break an architecture decision: "API calls go through the shared http client".
 //     ✗ MUST NOT: call fetch directly. (R-961C2B52-001)  src/api/orders.ts:42
 //   https://app.actual.ai/decisions/…
 //   What should happen?
@@ -81,7 +81,16 @@ const INSTRUCTIONS = /Tell the user they can type `\/actual:override[\s\S]*?`act
 // a typed answer may itself ask to keep the code.
 const answered = (what, such = '') =>
   `The user answered the ADR conflict dialog after your last message: ${what}. You can't see that dialog in the conversation, so this note relays their answer. It is newer than everything the user said earlier and replaces any earlier instruction about these rules${such}.`;
-const FIX_REPLACES = ', such as to build it exactly as asked or not to change it';
+const AS_ASKED = ', such as to build it exactly as asked';
+const FIX_REPLACES = `${AS_ASKED} or not to change it`;
+// The implementation check judges the whole working tree, which can hold
+// another person's or agent's uncommitted lines (actual-cli#1179). A note that
+// outranks earlier instructions must not tell the agent to change those, so
+// the impl gate's notes name only the lines it changed, and its "Fix it" drops
+// "not to change it", which could read as replacing the CLI's own line about
+// leaving others' work alone.
+const OWN_LINES =
+  "If a quoted line is not one you changed in this task, don't edit or revert it: tell the user which lines may be someone else's work and ask what to do.";
 const DOUBT = 'If you doubt the user gave this answer, ask them with AskUserQuestion before you end your turn.';
 
 const GATE = {
@@ -93,14 +102,16 @@ const GATE = {
     keep: 'Keep my plan: record an exception for this session',
     revised: `${answered('they chose "Fix it", to revise the plan so it follows these rules', FIX_REPLACES)} Revise the plan to satisfy every rule above, then call ExitPlanMode again. Do not suggest an override. ${DOUBT}`,
     rest: 'Revise the plan for the rules still blocking, then call ExitPlanMode again.',
+    typed: '',
   },
   impl: {
     header: 'ADR conflict',
-    blocked: 'Your changes break',
+    blocked: 'The changes in this working tree break',
     revise: 'Fix it: Claude changes the code to follow your ADRs (Recommended)',
     keep: 'Keep my changes: record an exception for this session',
-    revised: `${answered('they chose "Fix it", to change the code so it follows these rules', FIX_REPLACES)} Change the code to satisfy every rule above. Do not suggest an override. ${DOUBT}`,
+    revised: `${answered('they chose "Fix it", to change the code so it follows these rules', AS_ASKED)} Change the lines you changed in this task to satisfy every rule above. ${OWN_LINES} Do not suggest an override. ${DOUBT}`,
     rest: 'Revise the changes for the rules still blocking.',
+    typed: ` ${OWN_LINES}`,
   },
 };
 
@@ -298,7 +309,7 @@ export function readAnswer(q, answer) {
   return {
     text: withNote(
       q.reason,
-      `${answered(`they typed "${answer}"`)} No rule was overridden. Act on their answer; do not suggest an override. ${DOUBT}`,
+      `${answered(`they typed "${answer}"`)} No rule was overridden. Act on their answer; do not suggest an override.${copy.typed} ${DOUBT}`,
     ),
   };
 }

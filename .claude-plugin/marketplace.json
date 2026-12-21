@@ -15,8 +15,8 @@
       "source": {
         "source": "url",
         "url": "https://github.com/actual-software/actual-plugin.git",
-        "ref": "v3.7.11",
-        "sha": "c30a904a136d3d4c26cb5714bcb5c9770e28a04b"
+        "ref": "v3.8.0",
+        "sha": "36c65b98b2fb85064169f51152b41f9cf65dbff3"
       }
     }
   ]

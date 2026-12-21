@@ -153,5 +153,13 @@ else
     checked="${plan_clause}, and against ${diff_clause}"
   fi
   msg="${lead}: ${count} rule file(s) in ${dir} will be checked against ${checked}. Set ACTUAL_HOOKS=off to disable."
+  # The plan check leaves out decisions written for languages the plan doesn't
+  # touch (CLI after 0.24.0): those the plan's Languages: line names, joined
+  # with the languages of the paths it names. lib/plan-languages.txt asks the
+  # agent for that line, with the CLI's canonical names (actual-cli
+  # src/rules/scope/language.rs, NAMES); keep the two in step.
+  if ! plan_check_off && languages_ask=$(cat "${SCRIPT_DIR}/lib/plan-languages.txt" 2>/dev/null); then
+    msg="${msg} ${languages_ask}"
+  fi
 fi
 emit_sessionstart_context "$msg" "$(join_escaped "$(adr_refresh_news problems)" "$plugin_notice")" "${shown:-}"
