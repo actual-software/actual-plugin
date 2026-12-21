@@ -5,12 +5,13 @@
 //   node amp/check-actual.ts
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const work = mkdtempSync(join(tmpdir(), 'actual-amp-test-'))
+// The real path, as git reports it: macOS's temporary folder is a symlink.
+const work = realpathSync(mkdtempSync(join(tmpdir(), 'actual-amp-test-')))
 const repo = join(work, 'repo')
 mkdirSync(join(repo, '.actual', 'rules'), { recursive: true })
 writeFileSync(join(repo, '.actual', 'rules', 'a.md'), '# A\n\n**R-1** MUST: x.\n')

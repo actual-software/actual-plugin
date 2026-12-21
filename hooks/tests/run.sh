@@ -669,7 +669,7 @@ fi
 if node "${HOOKS_DIR}/../amp/check-actual.ts" >"${WORK}/amp-test" 2>&1; then
   pass "amp/actual.ts refuses unchecked edits, stays quiet when switched off, and keeps the override from the agent"
 else
-  fail "amp/actual.ts's tests (needs Node 24 or later)" "$(tail -5 "${WORK}/amp-test")"
+  fail "amp/actual.ts's tests (needs Node 24 or later)" "$(head -20 "${WORK}/amp-test")"
 fi
 
 [ ! -e "${WORK}/net-calls" ] \
