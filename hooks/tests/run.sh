@@ -138,7 +138,7 @@ legacy=""
 for pair in "turn-start.sh|prompt|hook turn_start --host codex" "rules-brief.sh|patch|hook before_tool --host codex" \
             "rules-brief.sh|read|hook after_tool --host codex" "report-use-allow.sh|bash|hook permission_request --host codex" \
             "gate-answer.sh|read|hook after_tool --host codex" "impl-gate.sh|stop|hook turn_end --host codex" \
-            "session-end.sh|end|hook session_end --host codex" "plan-gate.sh|stop|" "session-summary.sh|stop|"; do
+            "session-end.sh|end|hook session_end --host codex" "preflight.sh|start|hook session_start --host codex" "plan-gate.sh|stop|" "session-summary.sh|stop|"; do
   IFS='|' read -r script env_name want <<<"$pair"
   rm -f "${WORK}/argv"
   ( cd "$WITH_RULES" && envelope "$env_name" | env PATH="${BIN}:/usr/bin:/bin" ACTUAL_HOOK_HOST=codex \
@@ -267,8 +267,10 @@ stub "${BIN}/actual" 'echo "warning: x" >&2; echo "Your Actual plugin 3.0.0 is t
 st=$(ah before_tool edit "$BIN" "$WITH_RULES")
 reason=$(out .hookSpecificOutput.permissionDecisionReason)
 st=$(ah turn_start prompt "$BIN" "$WITH_RULES")
-if agent_told "$reason" 'too old for actual 9.9.9. Run "actual plugin update".' && [ "$(out .decision)" = block ] \
-   && [[ $(out .reason) == *"too old for actual 9.9.9"* ]]; then
+blocked=$(out .reason)
+st=$(ah session_start start "$BIN" "$WITH_RULES")
+if agent_told "$reason" 'too old for actual 9.9.9. Run "actual plugin update".' && [[ $blocked == *"too old for actual 9.9.9"* ]] \
+   && [[ $(out .systemMessage) == *"too old for actual 9.9.9"* ]] && [[ $(out .systemMessage) != *"ask it to fix"* ]]; then
   pass "a CLI that refuses this plugin: the edit is denied and the prompt blocked, with the CLI's reason"
 else
   fail "version refusal handled wrongly" "reason=$reason out=$(cat "${WORK}/out")"
@@ -286,7 +288,7 @@ fi
 stub "${BIN}/actual" 'printf "error: invalid value '"'"'turn_end'"'"' for '"'"'<KIND>'"'"'\n  [possible values: before_tool, after_tool]\n\nFor more information, try '"'"'--help'"'"'.\n" >&2; exit 2'
 st=$(ah turn_end stop "$BIN" "$WITH_RULES")
 old_kind=$(out .reason)
-stub "${BIN}/actual" 'echo "thread '"'"'main'"'"' panicked at src/x.rs:1:1:" >&2; echo "boom" >&2; exit 101'
+stub "${BIN}/actual" '[ "$1" = --version ] && exit 0; echo "thread '"'"'main'"'"' panicked at src/x.rs:1:1:" >&2; echo "boom" >&2; exit 101'
 st=$(ah turn_end stop "$BIN" "$WITH_RULES")
 crash=$(out .reason)
 if [[ $old_kind == *'needs actual CLI 0.26.0 or later'* ]] && [ "$(out .decision)" = block ] \
@@ -295,6 +297,48 @@ if [[ $old_kind == *'needs actual CLI 0.26.0 or later'* ]] && [ "$(out .decision
   pass "a CLI that crashes still holds the turn, and says it failed rather than that it is too old"
 else
   fail "crash or old kind worded wrongly" "old_kind=$old_kind crash=$crash"
+fi
+# A CLI that doesn't run at all (npm's launcher without its platform package)
+# needs reinstalling, which a bug report can't help with.
+stub "${BIN}/actual" 'echo "Error: the platform package is missing" >&2; exit 1'
+st=$(ah before_tool edit "$BIN" "$WITH_RULES")
+broken=$(out .hookSpecificOutput.permissionDecisionReason)
+if agent_told "$broken" 'The actual CLI is installed but does not run. Reinstall it' && [[ $broken != *report-bug* ]]; then
+  pass "a CLI that doesn't run says to reinstall it, not to report a bug"
+else
+  fail "broken CLI worded wrongly" "$broken"
+fi
+# A CLI too old for actual hook upgrades itself as a session starts, and the
+# upgraded CLI answers; a prompt doesn't upgrade.
+mkdir -p "${WORK}/cfg"
+: > "${WORK}/cfg/cli-0.25.0.stamp"
+printf '#!/usr/bin/env bash\necho "$*" >> "%s/calls"\ncase "$1" in\n  update) printf "%%s\\n" "#!/usr/bin/env bash" "echo {}" > "$0" ;;\n  hook) echo "error: unrecognized subcommand hook" >&2; exit 2 ;;\nesac\n' "$WORK" > "${BIN}/actual"
+chmod +x "${BIN}/actual"
+rm -f "${WORK}/calls"
+st=$(ah turn_start prompt "$BIN" "$WITH_RULES" ACTUAL_CONFIG_DIR="${WORK}/cfg")
+prompt_calls=$(cat "${WORK}/calls")
+st=$(ah session_start start "$BIN" "$WITH_RULES" ACTUAL_CONFIG_DIR="${WORK}/cfg")
+if [[ $prompt_calls != *update* ]] && grep -qx 'update --auto --agent claude --budget 20' "${WORK}/calls" \
+   && [ ! -e "${WORK}/cfg/cli-0.25.0.stamp" ] && [ "$(cat "${WORK}/out")" = '{}' ]; then
+  pass "a CLI too old for actual hook upgrades itself as a session starts, and the upgraded CLI answers"
+else
+  fail "old CLI didn't upgrade at session start" "calls=$(cat "${WORK}/calls") out=$(cat "${WORK}/out")"
+fi
+# While actual upgrades itself, npm or Homebrew may remove it for a moment:
+# that's an update, not a missing CLI, and nothing is installed over it.
+if command -v perl >/dev/null 2>&1; then
+  : > "${WORK}/cfg/self-update.lock"
+  perl -MFcntl=:flock -e 'open(my $f, "+<", $ARGV[0]) or die; flock($f, LOCK_EX) or die; sleep 10' "${WORK}/cfg/self-update.lock" &
+  holder=$!
+  sleep 0.3
+  st=$(ah before_tool edit "" "$WITH_RULES" ACTUAL_CONFIG_DIR="${WORK}/cfg")
+  upd=$(out .hookSpecificOutput.permissionDecisionReason)
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  if agent_told "$upd" 'The actual CLI is updating right now. Try again in a minute.'; then
+    pass "a CLI removed for a moment while it upgrades itself reads as updating"
+  else
+    fail "an upgrading CLI read as missing" "$upd"
+  fi
 fi
 
 echo
@@ -610,6 +654,7 @@ timeout=$(jq '.hooks.SessionStart[0].hooks[0].timeout' "${HOOKS_DIR}/hooks.json"
 by_hand=$(sed -n "s/^BY_HAND='\(.*\)'$/\1/p" "${HOOKS_DIR}/install-cli.sh")
 grep -qF 'for dir in "$INSTALL_DIR" /opt/homebrew/bin /usr/local/bin; do' "${HOOKS_DIR}/install-cli.sh" \
   && grep -qF 'for dir in "${HOME:-}/.local/bin" /opt/homebrew/bin /usr/local/bin; do' "${HOOKS_DIR}/actual-hook.sh" \
+  && grep -qF 'for dir2 in "${HOME:-}/.local/bin" /opt/homebrew/bin /usr/local/bin; do' "${HOOKS_DIR}/../amp/actual.ts" \
   && [ -n "$by_hand" ] && grep -qF "find the actual CLI. ${by_hand}" "${HOOKS_DIR}/actual-hook.sh" \
   && pass "install-cli.sh skips the folders and names the install commands the adapter does" \
   || fail "install-cli.sh's folders or install commands differ from actual-hook.sh's" "$by_hand"
@@ -619,6 +664,12 @@ if node "${HOOKS_DIR}/../amp/embed-installer.mjs" --check 2>"${WORK}/embed"; the
   pass "amp/actual.ts carries the current hooks/install-cli.sh"
 else
   fail "amp/actual.ts's copy of the installer" "$(cat "${WORK}/embed")"
+fi
+# What the Amp adapter does with each answer (Node 24 runs it as it is).
+if node "${HOOKS_DIR}/../amp/check-actual.ts" >"${WORK}/amp-test" 2>&1; then
+  pass "amp/actual.ts refuses unchecked edits, stays quiet when switched off, and keeps the override from the agent"
+else
+  fail "amp/actual.ts's tests (needs Node 24 or later)" "$(tail -5 "${WORK}/amp-test")"
 fi
 
 [ ! -e "${WORK}/net-calls" ] \

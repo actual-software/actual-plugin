@@ -22,7 +22,8 @@ People install the plugin from a release, not from `main`. The plugin's entry in
 
 A change to anything under these paths changes what runs in a session, so it needs a CHANGELOG line (release and pin pull requests aside):
 
-- `hooks/`, including `hooks/lib/`, `hooks/hooks.json`, `hooks/codex-hooks.json` (which stays empty), `hooks/codex-user-hooks.json` and the mod, `hooks/register.js`
+- `hooks/`, including `hooks/hooks.json`, `hooks/codex-hooks.json` (which stays empty), `hooks/codex-user-hooks.json` and the mod, `hooks/register.js`
+- `amp/`, the Amp adapter
 - `skills/`
 - `commands/`
 - `.claude-plugin/`

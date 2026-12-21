@@ -36,7 +36,7 @@ Documentation for the Actual.AI Plugin and the Actual CLI can be found at [docs.
 
 ### 1. Install the actual CLI
 
-The CLI runs the checks, and the plugin does nothing without it, so installing the plugin includes installing the CLI. The plugin needs version 0.20.0 or later.
+The CLI runs the checks, and the plugin does nothing without it, so installing the plugin includes installing the CLI. The plugin needs version 0.26.0 or later.
 
 The CLI runs on macOS and Linux, not on Windows, where npm stops with `EBADPLATFORM`. On Windows, install it in WSL 2 and run Claude Code or Codex in WSL too, since the plugin looks for the CLI where your agent runs; a GitHub Codespace works as well. On Linux it needs glibc 2.39 or newer ([Platforms](https://docs.actual.ai/install-cli#platforms)).
 
@@ -80,7 +80,7 @@ The plugin isn't in Codex's public plugin directory, which doesn't list plugins 
 
 #### Amp
 
-Copy [`amp/actual.ts`](amp/actual.ts) into `~/.config/amp/plugins/`, or into `.amp/plugins/` in one repository. It needs an actual CLI with `actual hook`. Amp then checks each turn's changes, briefs the rules on the files your agent reads and edits, and refuses edits when the CLI can't check them. To override a rule, run the `actual check-override` command a denial names, in a terminal.
+Copy [`amp/actual.ts`](amp/actual.ts) into `~/.config/amp/plugins/`, or into `.amp/plugins/` in one repository. It needs Actual CLI 0.26.0 or later, which it installs when it's missing. Amp then checks each turn's changes, briefs the rules on the files your agent reads and edits, and refuses edits when the CLI can't check them. Amp has no plan check. To keep a rule's conflict, run the `actual check-override` command Amp shows you, in a separate terminal.
 
 #### Other agents
 
@@ -154,7 +154,7 @@ Contributions are welcome, whether that's a bug report, an idea or a pull reques
 Some good ways in:
 
 - **Open a Prompt Request.** Describe the problem and what you'd like instead in a [Prompt Request](https://github.com/actual-software/actual-plugin/issues/new?template=prompt_request.yml), or [report a bug](https://github.com/actual-software/actual-plugin/issues/new?template=bug_report.yml). You don't need to write code: once a maintainer approves the request, a coding agent builds it in a pull request that credits you. A check that got something wrong, a confusing message and a rough edge in Codex are all worth reporting. [CONTRIBUTING.md](CONTRIBUTING.md#start-with-a-prompt-request) says how a request becomes a change.
-- **Fix a hook or add a test.** The hooks are plain shell, and the tests replay recorded hook payloads from `hooks/tests/fixtures/`, so a payload that reproduces a bug is a useful contribution on its own.
+- **Fix a hook or add a test.** Each hook calls `actual hook <kind>` in the [Actual CLI](https://github.com/actual-software/actual-cli), so most hook behavior, and its tests, live there. The adapters here (`hooks/actual-hook.sh`, `amp/actual.ts`) and their tests in `hooks/tests/run.sh` cover finding the CLI and what happens when it can't run.
 - **Improve a skill.** The skills are Markdown. If one gave your agent a wrong step, or missed a case, change the text.
 
 To work on it, clone the repository and run the tests. The first needs bash and jq; neither needs the network or an installed actual CLI:

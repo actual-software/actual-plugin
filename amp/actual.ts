@@ -13,7 +13,7 @@
 //   Amp event          hook kind      what the answer does
 //   agent.start        session_start  its context goes with the thread's first prompt
 //                      turn_start     records where the turn starts
-//   tool.call (edit)   before_tool    a deny rejects the edit; its brief is appended to the edit's result
+//   tool.call (edit)   before_tool    for each file an edit, a patch or sed -i writes: a deny rejects the call; its brief is appended to the result
 //   tool.result (Read) after_tool     the rules governing the file read are appended to its result
 //   agent.end          turn_end       a deny sends the agent back with the reason
 //
@@ -23,31 +23,43 @@
 //
 // An answer with `checked: false`, or a CLI that is missing or can't answer,
 // is never a pass: in a repository with rules, edits are rejected with what
-// to fix, and a turn that wasn't checked says so.
+// to fix, and a turn that wasn't checked says so. One with `off: true` was
+// switched off by the person, so it says nothing.
 import type { PluginAPI } from '@ampcode/plugin'
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
-type Answer = { decision: 'allow' | 'deny' | 'continue'; reason?: string; context?: string; notice?: string; checked: boolean; missing?: boolean }
+type Answer = { decision: 'allow' | 'deny' | 'continue'; reason?: string; context?: string; notice?: string; checked: boolean; off?: boolean; missing?: boolean }
+// Nothing checked it, and not because the person switched Actual off.
+const unchecked = (a: Answer) => !a.checked && !a.off
 
 // Heads the follow-up with the CLI's answer at a turn's end, which says itself
 // what the agent should do: revise a conflict, or answer the ADR question.
 const FOLLOW_UP = "Actual checked this turn's changes against the repository's architecture rules when it ended. Its answer:"
 const MAX_FOLLOW_UPS = 5
-const EDIT_TOOLS = new Set(['edit_file', 'create_file', 'apply_patch'])
 // Amp has no command a person types into the session, so the deny's last
 // sentence, which names the CLI's `/override`, names the terminal command
-// instead: only a person in a terminal can override.
+// instead: only a person in a terminal can override. The agent isn't given
+// the session, so it can't run the override itself; the person reads the
+// whole command in a notice (overrideNotice).
 const OVERRIDE_START = 'Tell the user they can type `'
 const OVERRIDE_END = '(see `actual check-override --help`).'
+const OFF_SWITCH = 'To work here without Actual for now, start Amp with ACTUAL_HOOKS=off.'
 
-function ampOverride(reason: string, session: string, repo: string): string {
+function ampOverride(reason: string): string {
 	const start = reason.lastIndexOf(OVERRIDE_START)
 	const end = start < 0 ? -1 : reason.indexOf(OVERRIDE_END, start)
 	if (end < 0) return reason
-	const sentence = `Tell the user they can override a rule by running \`cd ${repo} && actual check-override --session ${session}\` in an ordinary terminal, which lists the rules blocking this session and asks which to override ${OVERRIDE_END}`
+	const sentence = `Tell the user they can override a rule with the \`actual check-override\` command Actual showed them, run in a separate terminal window ${OVERRIDE_END}`
 	return reason.slice(0, start) + sentence + reason.slice(end + OVERRIDE_END.length)
 }
+
+// A deny that only asks which ADRs the turn used, on a turn that passed,
+// starts like this (actual-cli's hook/host.rs claude_turn_end): nothing is
+// broken, so there is nothing to keep.
+const asksOnly = (reason: string) => reason.startsWith('Nothing for you to do:') || reason.startsWith('Which of these ADRs did you use this turn?')
+const quote = (path: string) => `'${path.replace(/'/g, `'\\''`)}'`
+const overrideCommand = (repo: string, session: string) => `cd ${quote(repo)} && actual check-override --session ${session}`
 
 export default function (amp: PluginAPI) {
 	const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd()
@@ -59,14 +71,34 @@ export default function (amp: PluginAPI) {
 
 	// The answer of `actual hook <kind>` run in repo, or a not-checked one saying why there is none.
 	async function hook(kind: string, repo: string, input: Record<string, unknown>): Promise<Answer> {
-		const script = 'cd "$1" || exit 90; cli=$(command -v actual) || { [ -x "$HOME/.local/bin/actual" ] && cli="$HOME/.local/bin/actual"; } || exit 91; printf %s "$3" | "$cli" hook "$2"'
+		// PATH first, then the folders hooks/actual-hook.sh's find_cli looks in
+		// (hooks/tests/run.sh compares them). Exit 92: the CLI failed and
+		// doesn't run at all, so it needs reinstalling, not a bug report; 93:
+		// missing or not running while it upgrades itself, as actual-hook.sh's
+		// updating() tells.
+		const script = [
+			'cd "$1" || exit 90',
+			'dir=${ACTUAL_CONFIG_DIR:-${HOME:-}/.actualai/actual}; [ -n "${ACTUAL_CONFIG:-}" ] && dir=${ACTUAL_CONFIG%/*}',
+			`updating() { [ -f "$dir/self-update.lock" ] && command -v perl >/dev/null 2>&1 && perl -MFcntl=:flock -e 'open(my $f, "+<", $ARGV[0]) or exit 1; exit(flock($f, LOCK_EX | LOCK_NB) ? 1 : ($!{EWOULDBLOCK} ? 0 : 1))' "$dir/self-update.lock" 2>/dev/null; }`,
+			'cli=$(command -v actual) || for dir2 in "${HOME:-}/.local/bin" /opt/homebrew/bin /usr/local/bin; do [ -x "$dir2/actual" ] && { cli="$dir2/actual"; break; }; done',
+			'[ -n "$cli" ] || { updating && exit 93; exit 91; }',
+			'out=$(printf %s "$3" | "$cli" hook "$2"); st=$?',
+			'[ $st -ne 0 ] && [ $st -ne 2 ] && [ $st -ne 78 ] && ! "$cli" --version </dev/null >/dev/null 2>&1 && { updating && exit 93; exit 92; }',
+			'printf %s "$out"; exit $st',
+		].join('\n')
 		const r = await amp.$`bash -c ${script} actual ${repo} ${kind} ${JSON.stringify({ cwd: repo, ...input })}`
-		const notChecked = (reason: string): Answer => ({ decision: 'continue', checked: false, reason })
+		// The same words as hooks/actual-hook.sh.
+		const notChecked = (reason: string): Answer => ({ decision: 'continue', checked: false, reason: `${reason} ${OFF_SWITCH}` })
 		if (r.exitCode === 91) return { ...notChecked('Actual can\'t find the actual CLI. Install it with "brew install actual-software/actual/actual" or "npm install -g @actualai/actual".'), missing: true }
-		const said = r.stderr.trim().split('\n').filter(Boolean).pop() ?? ''
+		const said = (r.stderr.trim().split('\n').filter(Boolean).pop() ?? '').slice(0, 300)
+		if (r.exitCode === 93) return notChecked('The actual CLI is updating right now. Try again in a minute.')
+		if (r.exitCode === 92)
+			return notChecked('The actual CLI is installed but does not run. Reinstall it the way you installed it, with "brew reinstall actual-software/actual/actual" or "npm install -g @actualai/actual", then try again.')
+		if (r.exitCode === 78) return notChecked(said || 'The actual CLI refused to run with this Actual plugin. Run "actual self-update", then start a new thread.')
 		if (r.exitCode === 2 && /^error: (unrecognized subcommand|invalid value|unexpected argument)/m.test(r.stderr))
-			return notChecked('This Actual plugin needs actual CLI 0.26.0 or later. Upgrade it the way you installed it.')
-		if (r.exitCode !== 0) return notChecked(`The actual CLI failed (exit ${r.exitCode}${said ? `: ${said.slice(0, 300)}` : ''}).`)
+			return notChecked('This Actual plugin needs actual CLI 0.26.0 or later. Upgrade it the way you installed it, with "actual self-update", "brew update && brew upgrade actual-software/actual/actual" or "npm install -g @actualai/actual@latest", then try again.')
+		if (r.exitCode !== 0)
+			return notChecked(`The actual CLI failed while running this hook (exit ${r.exitCode}${said ? `: ${said}` : ''}). To tell Actual, run actual report-bug --summary "actual hook ${kind} failed" --command "hook ${kind}" --exit-code ${r.exitCode}, which shows the report and sends it only with --send.`)
 		try {
 			return JSON.parse(r.stdout) as Answer
 		} catch {
@@ -74,9 +106,11 @@ export default function (amp: PluginAPI) {
 		}
 	}
 
-	// The git repository holding a file, when it has rule files.
+	// The git repository holding a file, when it has rule files. A file in a
+	// folder that doesn't exist yet belongs to its nearest existing folder's.
 	async function governed(file: string): Promise<string | null> {
-		const dir = existsSync(file) && statSync(file).isDirectory() ? file : dirname(file)
+		let dir = existsSync(file) && statSync(file).isDirectory() ? file : dirname(file)
+		while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir)
 		if (!repoOf.has(dir)) {
 			const r = await amp.$`git -C ${dir} rev-parse --show-toplevel`
 			const top = r.exitCode === 0 ? r.stdout.trim() : ''
@@ -122,12 +156,15 @@ export default function (amp: PluginAPI) {
 			if (installed.status === 0) start = await hook('session_start', repo, { session_id: session(thread), source: 'startup' })
 		}
 		if (start?.context) said.push(start.context)
+		// The CLI brings itself up to date as a thread starts, as the plugin's
+		// session start does in Claude Code and Codex; nothing waits for it.
+		if (start && !start.missing && !start.off) void amp.$`bash -c ${'cd "$1" && actual update --auto --budget 20 </dev/null >/dev/null 2>&1'} actual ${repo}`
 		const turn = await hook('turn_start', repo, { session_id: session(thread), prompt: event.message })
 		if (turn.context) said.push(turn.context)
 		// Every turn, not only the first: the CLI can go missing mid-session,
 		// and the agent would otherwise write through the shell instead.
-		const failed = installed && installed.status !== 0 && !turn.checked ? installed.note : undefined
-		const refused = turn.checked ? (start && !start.checked ? start.reason : undefined) : turn.reason
+		const failed = installed && installed.status !== 0 && unchecked(turn) ? installed.note : undefined
+		const refused = unchecked(turn) ? turn.reason : start && unchecked(start) ? start.reason : undefined
 		// A CLI just installed but refused, such as one too old, still says where it went.
 		const reason = failed ?? (refused && installed?.status === 0 ? `${installed.note} ${refused}` : refused)
 		if (reason)
@@ -138,16 +175,23 @@ export default function (amp: PluginAPI) {
 	})
 
 	amp.on('tool.call', async (event) => {
-		if (!EDIT_TOOLS.has(event.tool) || typeof event.input.path !== 'string') return { action: 'allow' }
-		const file = abs(event.input.path)
-		const repo = await governed(file)
-		if (!repo) return { action: 'allow' }
-		const a = await hook('before_tool', repo, { session_id: session(event.thread.id), tool_kind: 'edit', files: [file] })
-		if (a.decision === 'deny' || !a.checked) {
-			const why = a.checked ? a.reason : `Actual governance is not running in this repository. Tell the user: ${a.reason} Do not change files in other ways, such as with shell commands, until it works.`
-			return { action: 'reject-and-continue', message: why ?? 'Actual refused this edit.' }
+		// Every file the call writes: an edit, a patch, or a shell's sed -i.
+		const byRepo = new Map<string, string[]>()
+		for (const uri of amp.helpers.filesModifiedByToolCall(event) ?? []) {
+			const file = abs(amp.helpers.filePathFromURI(uri))
+			const repo = await governed(file)
+			if (repo) byRepo.set(repo, [...(byRepo.get(repo) ?? []), file])
 		}
-		if (a.context) editBriefs.set(event.toolUseID, a.context.trim())
+		const briefs: string[] = []
+		for (const [repo, files] of byRepo) {
+			const a = await hook('before_tool', repo, { session_id: session(event.thread.id), tool_kind: 'edit', files })
+			if (a.decision === 'deny' || unchecked(a)) {
+				const why = a.checked ? a.reason : `Actual governance is not running in this repository. Tell the user: ${a.reason} Do not change files in other ways, such as with shell commands, until it works.`
+				return { action: 'reject-and-continue', message: why ?? 'Actual refused this edit.' }
+			}
+			if (a.context) briefs.push(a.context.trim())
+		}
+		if (briefs.length) editBriefs.set(event.toolUseID, briefs.join('\n\n'))
 		return { action: 'allow' }
 	})
 
@@ -205,18 +249,25 @@ export default function (amp: PluginAPI) {
 			}
 		}
 		const denials: string[] = []
+		const overrides: string[] = []
 		for (const repo of repos) {
 			const a = await hook('turn_end', repo, { session_id: session(event.thread.id) })
-			if (a.decision === 'deny' && a.reason) denials.push(`${repo}:\n${ampOverride(a.reason, session(event.thread.id), repo)}`)
-			if (!a.checked) await ctx.ui.notify(`Actual didn't check this turn's changes in ${repo}: ${a.reason}`)
-			else if (a.notice && !a.notice.startsWith('impl-check found no diff')) await ctx.ui.notify(a.notice)
+			if (a.decision === 'deny' && a.reason) {
+				denials.push(`${repo}:\n${ampOverride(a.reason)}`)
+				if (!asksOnly(a.reason)) overrides.push(overrideCommand(repo, session(event.thread.id)))
+			}
+			if (unchecked(a)) await ctx.ui.notify(`Actual didn't check this turn's changes in ${repo}: ${a.reason}`)
+			else if (a.checked && a.notice && !a.notice.startsWith('impl-check found no diff')) await ctx.ui.notify(a.notice)
 		}
 		if (!denials.length) return
+		// Each command on its own line, so it copies whole.
+		const keep = `To keep what's still broken, run this in a separate terminal window:\n${overrides.map((c) => `\`${c}\``).join('\n')}`
 		const n = (followUps.get(event.thread.id) ?? 0) + 1
 		if (n > MAX_FOLLOW_UPS) {
-			await ctx.ui.notify(`Actual: the changes still conflict after ${MAX_FOLLOW_UPS} revisions, so Actual stopped sending them back.`)
+			await ctx.ui.notify(`Actual stopped sending your agent back after ${MAX_FOLLOW_UPS} revisions. Ask your agent to fix what's still broken, or keep it.${overrides.length ? `\n${keep}` : ''}`)
 			return
 		}
+		if (overrides.length) await ctx.ui.notify(`Actual sent your agent back over conflicts with your ADRs. ${keep}`)
 		followUps.set(event.thread.id, n)
 		// Steered, so the verdict isn't queued behind messages that arrived during the check.
 		await ctx.thread.appendUserMessage({ type: 'user-message', content: `${FOLLOW_UP}\n\n${denials.join('\n\n')}` }, { steer: true })
