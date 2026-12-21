@@ -277,7 +277,7 @@ stub "${BIN}/actual" 'echo "error: unrecognized subcommand hook" >&2; exit 2'
 st=$(ah before_tool edit "$BIN" "$WITH_RULES")
 reason=$(out .hookSpecificOutput.permissionDecisionReason)
 st2=$(ah after_tool read "$BIN" "$WITH_RULES")
-if agent_told "$reason" 'needs actual CLI 0.25.0 or later' && silent "$st2"; then
+if agent_told "$reason" 'needs actual CLI 0.26.0 or later' && silent "$st2"; then
   pass "a CLI too old for actual hook: an edit is denied, a read stays silent"
 else
   fail "old CLI handled wrongly" "reason=$reason out=$(cat "${WORK}/out")"
@@ -289,7 +289,7 @@ old_kind=$(out .reason)
 stub "${BIN}/actual" 'echo "thread '"'"'main'"'"' panicked at src/x.rs:1:1:" >&2; echo "boom" >&2; exit 101'
 st=$(ah turn_end stop "$BIN" "$WITH_RULES")
 crash=$(out .reason)
-if [[ $old_kind == *'needs actual CLI 0.25.0 or later'* ]] && [ "$(out .decision)" = block ] \
+if [[ $old_kind == *'needs actual CLI 0.26.0 or later'* ]] && [ "$(out .decision)" = block ] \
    && agent_told "$crash" 'The actual CLI failed while running this hook (exit 101: boom).' \
    && [[ $crash == *'actual report-bug --summary'*'--exit-code 101'* ]] && [[ $crash != *newer* ]]; then
   pass "a CLI that crashes still holds the turn, and says it failed rather than that it is too old"
@@ -337,7 +337,7 @@ cat > "${INST}/pkg/actual" <<EOF
 #!/usr/bin/env bash
 echo ran >> "${INST}/ran"
 case "\$1" in
-  --version) echo "actual 0.25.0" ;;
+  --version) echo "actual 0.26.0" ;;
   hook) cat >/dev/null; [ -d .actual/rules ] && printf '%s\n' '{"systemMessage":"Actual AI checks this repository.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"governed"}}' ;;
 esac
 exit 0
@@ -531,7 +531,7 @@ else
   serve old.tar.gz
   ah_install "$WITH_RULES"
   case "$(out .systemMessage)" in
-    "${OFF_PATH_NOTE} This Actual plugin needs actual CLI 0.25.0 or later."*"ask it to fix this for you.") pass "adapter: an installed CLI it refuses as too old still says where it went" ;;
+    "${OFF_PATH_NOTE} This Actual plugin needs actual CLI 0.26.0 or later."*"ask it to fix this for you.") pass "adapter: an installed CLI it refuses as too old still says where it went" ;;
     *) fail "the install note with a refused CLI" "out=$(cat "${WORK}/out")" ;;
   esac
   inst_hooks "$GOOD_SHA"
