@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - With the Actual CLI release after 0.24.0, plan checks skip decisions written only for languages your plan doesn't touch. Your agent ends each implementation plan with a line such as `Languages: [typescript, sql]`, naming the languages of the files it will create or edit, and the check also counts the files the plan names. Before you approve a plan, check the line: if it leaves out a language the plan will edit, ask your agent to fix it. Otherwise the plan isn't checked against that language's decisions, though the check at the end of each turn still applies them. The agent is asked for the line only while the plan check is on, in Claude Code and Codex. See [Decisions and rule files](https://docs.actual.ai/concepts/decisions-and-rule-files#languages)
+- `ACTUAL_BOOTSTRAP_OFFER=off` stops your agent offering the adr-bootstrap skill in a repository without ADRs. The ADR refresh recommends it once for each new checkout, so someone who works across many repositories or worktrees heard the offer in most of them. The refresh still runs, its other news still reaches you, and the skill still runs when you ask for it. See [Settings](https://docs.actual.ai/plugin/settings)
 
 ## [3.8.0] - 2026-12-18
 

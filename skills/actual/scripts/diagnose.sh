@@ -109,6 +109,7 @@ ACTUAL_GATE_RANK|off|on|-|-|ranking the rules before each check'"'"'s judge
 ACTUAL_PRINT_MODE|on-off|auto|-|-|treating the session as claude -p at the end of a turn
 ACTUAL_ADR_REFRESH|off|on|-|-|refreshing the rule files before checks and briefing
 ACTUAL_ADR_REFRESH_EVERY|count|300|-|-|seconds between refreshes on tool calls
+ACTUAL_BOOTSTRAP_OFFER|off|on|-|-|offering the adr-bootstrap skill when the ADR refresh recommends it
 ACTUAL_RULES_BRIEF_NOTICE|off|on|-|-|Codex only: the line that says what a brief carried
 ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS|count|48000|maxSessionChars|0|characters briefed per session (0 turns briefing off)
 ACTUAL_RULES_BRIEF_LIMIT|count|CLI default|limit|-|decisions per brief
