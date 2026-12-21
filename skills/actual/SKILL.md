@@ -545,8 +545,8 @@ the variables.
 | `ACTUAL_HOOKS=off` (or its old name, `ACTUAL_PLAN_GATE=off`) | Disable all of this plugin's governance hooks (every `actual-hook.sh` kind), including the blocks when the CLI can't run and the session-start update, and with them the ADR refresh step. The `allHooks` row under `/plugin` does the same; `ACTUAL_HOOKS=on` forces them on over the row. The mod's session-summary band is hidden too |
 | `ACTUAL_PLAN_CHECK=off` | Disable the plan check alone (Claude Code's `ExitPlanMode` gate, Codex's Plan-mode `Stop` check); the check of each turn's diff and briefing keep running. Same as the `planCheck` row; `=on` forces it on over the row |
 | `ACTUAL_IMPL_CHECK=off` | Disable the check of each turn's diff alone, at `Stop`; the plan check and briefing keep running. Same as the `implCheck` row; `=on` forces it on over the row |
-| `ACTUAL_RULES_BRIEF_READS=off` | Disable briefing on reads alone: `after_tool` (Read, Codex's Bash) and the mod's Read and shell-read briefs. Writes are still briefed. Same as the `briefReads` row; `=on` forces it on over the row |
-| `ACTUAL_RULES_BRIEF_WRITES=off` | Disable briefing on writes alone: `before_tool` on Edit, Write and Codex's apply_patch, and the mod's Edit and Write briefs. Reads are still briefed. Same as the `briefWrites` row; `=on` forces it on over the row |
+| `ACTUAL_RULES_BRIEF_READS=off` | Disable briefing on reads alone: `after_tool` on Read and plain shell reads. Writes are still briefed. Same as the `briefReads` row; `=on` forces it on over the row |
+| `ACTUAL_RULES_BRIEF_WRITES=off` | Disable briefing on writes alone: `before_tool` on Edit, Write and Codex's apply_patch. Reads are still briefed. Same as the `briefWrites` row; `=on` forces it on over the row |
 | `ACTUAL_RULES_DIR` | Govern against a different rules directory (e.g. a subproject in a monorepo). The governance checks and briefing forward the resolved path to the CLI as `--rules-dir`; `session_end` uses it only to check applicability. `plan-check`/`impl-check` must honor that flag rather than rediscovering rules from cwd. The ADR refresh step runs only for a directory named `.actual/rules`, with the folder holding it as its root, and a relative path counts from the hook's working directory |
 | `ACTUAL_PLAN_CHECK_MAX_ROUNDS` | Override `plan-check --claude-hook`'s round limit (default 3). Independent of the variable below — the two commands' revision loops are budgeted separately, even though they share session state |
 | `ACTUAL_IMPL_CHECK_MAX_ROUNDS` | Override `impl-check --claude-hook`'s round limit (default 3) |
@@ -603,81 +603,27 @@ cwd.
 Its verdict must be exactly one JSON object, or empty. A verdict that doesn't parse
 as JSON gets no decision.
 
-### Briefing: two paths, one dedup store
+### Briefing: one path, in the CLI
 
-Briefing is delivered by `actual-hook.sh` on `Read` and `Edit|Write` where
-no mod loads, and by the mod on `Bash`, `Read`, `Edit` and `Write` where one
-does, with the hook standing down for the events the mod owns. Both use `actual rules brief --claude-hook` (the hook in the CLI's own process) rather than the simpler
-`--file` direct mode, because only `--claude-hook` consults brief memory —
-direct mode is stateless and returns the full brief every time. That is what
-keeps a file read with the Read tool and then `cat` from being briefed twice.
+Briefing is delivered by `actual hook` on every host: `after_tool` on `Read`
+and plain shell reads (`cat`, `sed -n`, `head` and similar), and `before_tool`
+on `Edit`, `Write` and Codex's `apply_patch`. Each runs `actual rules brief
+--claude-hook` (or `--codex-hook`) in the CLI's own process, which consults
+the session's brief memory, so a file read with the Read tool and then `cat`
+is briefed once. The mod (`hooks/register.js`) briefs nothing; it only draws
+the band, the transcript rows and the override dialog.
 
-The CLI names why it stayed quiet on **stderr**, as `no-brief=<token>`, with
-tokens `ungoverned`, `already-briefed`, `outside-root`, `no-rules` and
-`nothing-to-show`. That is the second interface between the two repositories,
-and it exists because hook-mode stdout cannot explain itself: stdout carries
-the brief the model reads, so any explanation printed there would be read as
-governance. stderr reaches neither the model nor the user — the mod parses it.
+Brief memory is keyed on **`(session_id, agent_id, rules_dir)`**. A subagent's
+reads go in its own slot, and a monorepo subproject named by `ACTUAL_RULES_DIR`
+or `CLAUDE_PROJECT_DIR` gets its own rule set. For a shell read, the CLI finds
+the file from the command's own `cd`, the folder the shell ended in, or the
+repository root, in that order; a `cd` the command states gets no fallback, so
+`cd /elsewhere && cat a.ts` never briefs a same-named file in the repository.
 
-Without it the two silences are indistinguishable, and the mod spent several
-versions asserting whichever one it had guessed: `package.json,
-pnpm-lock.yaml governed, already briefed this session`, for a lockfile nothing
-governs. A mod reading a CLI too old to send a token lists the read in the
-pane as `no new` and writes no transcript line.
-
-Brief memory is keyed on **`(session_id, agent_id, rules_dir)`**, which makes
-that key an interface between the two paths rather than an implementation
-detail. Any component the two compute differently splits the key, and the
-symptom is always the same: one read briefs twice, silently, and in a monorepo
-the second brief is against the wrong rule set.
-
-Two instances of that have already been fixed, both invisible at runtime:
-
-- The mod did not forward `--rules-dir` at all. On a fixture whose root and
-  subproject rule sets both match one file, the hook briefed the subproject's
-  rule and the mod, same session, briefed the root's.
-- The mod derived the rules directory from `$.session.root()`. No single mods
-  API call matches the hooks' choice of root (see "Which repository root is governed"): `$.session.root()` tracks the session's
-  working directory, so it is right inside a worktree and wrong one directory
-  below the repo root; `$.session.repo().root` is the main checkout, so it is
-  wrong in exactly the opposite cases. A mod also cannot read
-  `CLAUDE_PROJECT_DIR`, which Claude Code sets for hook processes only. The mod
-  now runs `git rev-parse --show-toplevel` and applies the same deeper-of-the-two
-  rule as the CLI's `actual hook`, with the first `$.session.root()` it resolves, the
-  directory the session was launched in, standing in for the variable. Claude
-  Code keeps `CLAUDE_PROJECT_DIR` there through `/cd`, a worktree move and
-  `/clear`, so a moved root decides only the cache key and where git runs. The
-  answer is cached per session and `$.session.root()`, so a `/cd` or a worktree
-  move resolves it again and a shell `cd` does not.
-
-- The mod did not forward `agent_id`, the third component of the key. The Read
-  hook's envelope carries it inside a subagent and the mod's event carries the
-  same value as `e.agentId`, so the mod filed a subagent's reads under the
-  parent's slot. This one causes *missed* briefs rather than duplicates: the
-  subagent is denied a brief the parent already saw — which is precisely what
-  keying on `agent_id` exists to prevent — and the parent's record is polluted
-  with reads it never made.
-
-A fourth divergence is not about the key but about the same question — which
-directory a relative path belongs to. The Bash tool runs every command in one
-persistent shell, so a `cd` in any call changes where every later call runs, and
-on Claude Code 2.1.296 `$.session.cwd()` follows it. Session 9dc24b52 did `cd <repo>/apps/actual && ls lib/oauth/` and then
-read `lib/oauth/verify-token.ts` twice; resolved against the session cwd those
-became `<repo>/lib/oauth/...`, which does not exist, so the existence filter
-dropped them and two briefs were lost. The mod keeps no copy of the shell's
-directory: it reads `$.session.cwd()` before the call and joins a stated `cd`
-onto that, since by the time the call returns the cwd already includes the `cd`.
-Where no `cd` states a base it tries the live cwd, the session cwd and the repo
-root in that order, letting the filesystem decide.
-A `cd` the command *does* state is authoritative and gets no fallback, or
-`cd /elsewhere && cat a.ts` would brief a same-named file inside the repository.
-
-So when changing either path, change both. Check all four repository layouts —
-a worktree with and without `CLAUDE_PROJECT_DIR`, a monorepo subproject named
-by `CLAUDE_PROJECT_DIR`, and a session launched in a subdirectory — and the
-`/cd` moves `hooks/register.test.ts` lists, since a `/cd` leaves
-`CLAUDE_PROJECT_DIR` where the session started. Check both inside and outside a
-subagent.
+The CLI names why it stayed quiet on **stderr**, as `no-brief=<token>`
+(`ungoverned`, `already-briefed`, `outside-root`, `no-rules`,
+`nothing-to-show`), for plugins before 4.0.0 whose mod read it. Hook-mode
+stdout carries only what the model reads.
 
 ### `--claude-hook` diff resolution
 

@@ -56,12 +56,26 @@ find_cli() {
     [ -x "$dir/actual" ] && { cli="$dir/actual"; off_path=$dir; return; }
   done
 }
+# The CLI's config folder, as actual-cli's config::paths::config_dir finds it.
+config_dir=${ACTUAL_CONFIG_DIR:-${HOME:-}/.actualai/actual}
+[ -n "${ACTUAL_CONFIG:-}" ] && config_dir=${ACTUAL_CONFIG%/*}
+# True while actual upgrades itself: it holds an flock on self-update.lock
+# while npm or Homebrew runs, which may remove the binary for a moment. Needs
+# perl, which macOS and Linux ship; without it this is false.
+updating() {
+  [ -f "$config_dir/self-update.lock" ] && command -v perl >/dev/null 2>&1 || return 1
+  perl -MFcntl=:flock -e 'open(my $f, "+<", $ARGV[0]) or exit 1; exit(flock($f, LOCK_EX | LOCK_NB) ? 1 : ($!{EWOULDBLOCK} ? 0 : 1))' "$config_dir/self-update.lock" 2>/dev/null
+}
 find_cli
+if [ -z "$cli" ] && updating; then
+  sleep 1
+  find_cli
+fi
 
 # Status 2 is silence; see install-cli.sh for the others.
 install_note=""
 install_status=2
-if [ "$kind" = session_start ] && [ -z "$cli" ] && ! hooks_off \
+if [ "$kind" = session_start ] && [ -z "$cli" ] && ! hooks_off && ! updating \
   && [[ $payload =~ \"source\"[[:space:]]*:[[:space:]]*\"startup\" ]]; then
   install_note=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/install-cli.sh" 2>/dev/null)
   install_status=$?
@@ -76,12 +90,29 @@ fi
 
 refused=""
 if [ -n "$cli" ]; then
-  err=$(mktemp "${TMPDIR:-/tmp}/actual-hook.XXXXXX") || exit 0
-  trap 'rm -f "$err"' EXIT
+  # Without a scratch file the CLI's stderr is dropped, never its answer.
+  err=$(mktemp "${TMPDIR:-/tmp}/actual-hook.XXXXXX") || err=/dev/null
+  trap '[ "$err" = /dev/null ] || rm -f "$err"' EXIT
   flags=(--host "$host")
   [ "$host" = claude-code ] && flags+=(--override-command /actual:override)
-  reply=$(printf '%s' "$payload" 2>/dev/null | "$cli" hook "$kind" "${flags[@]}" 2>"$err")
-  status=$?
+  ask() {
+    reply=$(printf '%s' "$payload" 2>/dev/null | "$cli" hook "$kind" "${flags[@]}" 2>"$err")
+    status=$?
+  }
+  old_cli() { [ "$status" -eq 2 ] && grep -qE "^error: (unrecognized subcommand|invalid value|unexpected argument)" "$err"; }
+  ask
+  # A CLI too old for this plugin upgrades itself as a session starts, as the
+  # plugin before 4.0.0 had it do: forget its day-old registry answer so it
+  # asks now, then ask the upgraded CLI again.
+  if old_cli && [ "$kind" = session_start ] \
+    && [[ $payload =~ \"source\"[[:space:]]*:[[:space:]]*\"startup\" ]]; then
+    rm -f "$config_dir/update-check.yaml" "$config_dir"/cli-*.stamp 2>/dev/null
+    for_agent=claude
+    [ "$host" = codex ] && for_agent=codex
+    "$cli" update --auto --agent "$for_agent" --budget 20 </dev/null >/dev/null 2>&1
+    find_cli
+    ask
+  fi
   if [ "$status" -eq 0 ]; then
     if [ "$install_status" -eq 0 ]; then
       # The user hears about the install ahead of whatever the CLI tells them.
@@ -103,9 +134,16 @@ if [ -n "$cli" ]; then
     # actual refused this plugin's version, or itself, and says why.
     refused=1
     problem=${said:-'The actual CLI refused to run with this Actual plugin. Run "actual self-update" and "actual plugin update", then start a new session.'}
-  elif [ "$status" -eq 2 ] && grep -qE "^error: (unrecognized subcommand|invalid value|unexpected argument)" "$err"; then
+  elif old_cli; then
     # The CLI's parser doesn't know the kind or a flag this plugin passes.
-    problem='This Actual plugin needs actual CLI 0.26.0 or later. Upgrade it the way you installed it, with "brew update && brew upgrade actual-software/actual/actual" or "npm install -g @actualai/actual@latest", then try again.'
+    problem='This Actual plugin needs actual CLI 0.26.0 or later. Upgrade it the way you installed it, with "actual self-update", "brew update && brew upgrade actual-software/actual/actual" or "npm install -g @actualai/actual@latest", then try again.'
+  elif ! "$cli" --version </dev/null >/dev/null 2>&1; then
+    # Installed but broken, such as npm's launcher without its platform package.
+    if updating; then
+      problem='The actual CLI is updating right now. Try again in a minute.'
+    else
+      problem='The actual CLI is installed but does not run. Reinstall it the way you installed it, with "brew reinstall actual-software/actual/actual" or "npm install -g @actualai/actual", then try again.'
+    fi
   else
     # Anything else is a failure, not an old CLI: say so, and how to report it.
     problem="The actual CLI failed while running this hook (exit ${status}${said:+: ${said}}). To tell Actual, run actual report-bug --summary \"actual hook ${kind} failed\" --command \"hook ${kind}\" --exit-code ${status}, which shows the report and sends it only with --send."
@@ -113,6 +151,8 @@ if [ -n "$cli" ]; then
 elif [ "$install_status" -eq 1 ] || [ "$install_status" -eq 3 ]; then
   # An install that just failed says why, and how to install it by hand.
   problem=$install_note
+elif updating; then
+  problem='The actual CLI is updating right now. Try again in a minute.'
 else
   problem='Actual can'"'"'t find the actual CLI. Install it with "brew install actual-software/actual/actual" or "npm install -g @actualai/actual".'
 fi
@@ -187,7 +227,8 @@ case "$kind" in
   session_start)
     # On a system with no build, the agent can't fix it either. A CLI just
     # installed but refused still says where it went.
-    [ "$install_status" -ne 3 ] && problem="${problem} Your prompts still reach the agent, so you can also ask it to fix this for you."
+    # A CLI that refuses this plugin blocks prompts too.
+    [ "$install_status" -ne 3 ] && [ -z "$refused" ] && problem="${problem} Your prompts still reach the agent, so you can also ask it to fix this for you."
     [ "$install_status" -eq 0 ] && problem="${install_note} ${problem}"
     printf '{"systemMessage":%s}\n' "$(json "$problem")"
     ;;
