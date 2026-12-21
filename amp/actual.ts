@@ -8,7 +8,7 @@
 //
 // Every check, brief and setting is the CLI's. Each Amp event becomes one
 // hook kind, sent to `actual hook <kind>` in the neutral form (JSON in, JSON
-// out, the same surface `actual mcp` serves), and its answer is acted on:
+// out), and its answer is acted on:
 //
 //   Amp event          hook kind      what the answer does
 //   agent.start        session_start  its context goes with the thread's first prompt
