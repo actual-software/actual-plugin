@@ -65,7 +65,7 @@ export default function (amp: PluginAPI) {
 		if (r.exitCode === 91) return { ...notChecked('Actual can\'t find the actual CLI. Install it with "brew install actual-software/actual/actual" or "npm install -g @actualai/actual".'), missing: true }
 		const said = r.stderr.trim().split('\n').filter(Boolean).pop() ?? ''
 		if (r.exitCode === 2 && /^error: (unrecognized subcommand|invalid value|unexpected argument)/m.test(r.stderr))
-			return notChecked('This Actual plugin needs actual CLI 0.25.0 or later. Upgrade it the way you installed it.')
+			return notChecked('This Actual plugin needs actual CLI 0.26.0 or later. Upgrade it the way you installed it.')
 		if (r.exitCode !== 0) return notChecked(`The actual CLI failed (exit ${r.exitCode}${said ? `: ${said.slice(0, 300)}` : ''}).`)
 		try {
 			return JSON.parse(r.stdout) as Answer
