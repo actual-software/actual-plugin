@@ -51,7 +51,10 @@ function ampOverride(reason: string): string {
 	const end = start < 0 ? -1 : reason.indexOf(OVERRIDE_END, start)
 	if (end < 0) return reason
 	const sentence = `Tell the user they can override a rule with the \`actual check-override\` command Actual showed them, run in a separate terminal window ${OVERRIDE_END}`
-	return reason.slice(0, start) + sentence + reason.slice(end + OVERRIDE_END.length)
+	// The CLI ends the reason with the session, which only the person's
+	// command (overrideNotice) may carry.
+	const rest = reason.slice(end + OVERRIDE_END.length).replace(/^\s*Session: \S+?\.(?=\s|$)/, '')
+	return reason.slice(0, start) + sentence + rest
 }
 
 // A deny that only asks which ADRs the turn used, on a turn that passed,
@@ -76,7 +79,10 @@ export default function (amp: PluginAPI) {
 		// doesn't run at all, so it needs reinstalling, not a bug report; 93:
 		// missing or not running while it upgrades itself, as actual-hook.sh's
 		// updating() tells.
+		// Switched off as hooks/actual-hook.sh's hooks_off reads it, even with
+		// no CLI to ask, so the off switch the refusals name always works.
 		const script = [
+			'{ [ "${ACTUAL_PLAN_GATE:-on}" = off ] || [ "${ACTUAL_HOOKS:-}" = off ]; } && { printf %s \'{"decision":"continue","checked":false,"off":true}\'; exit 0; }',
 			'cd "$1" || exit 90',
 			'dir=${ACTUAL_CONFIG_DIR:-${HOME:-}/.actualai/actual}; [ -n "${ACTUAL_CONFIG:-}" ] && dir=${ACTUAL_CONFIG%/*}',
 			`updating() { [ -f "$dir/self-update.lock" ] && command -v perl >/dev/null 2>&1 && perl -MFcntl=:flock -e 'open(my $f, "+<", $ARGV[0]) or exit 1; exit(flock($f, LOCK_EX | LOCK_NB) ? 1 : ($!{EWOULDBLOCK} ? 0 : 1))' "$dir/self-update.lock" 2>/dev/null; }`,
@@ -198,8 +204,9 @@ export default function (amp: PluginAPI) {
 	amp.on('tool.result', async (event) => {
 		if (event.status !== 'done') return void editBriefs.delete(event.toolUseID)
 		const out = event.output as any
-		// A shell or edit result carries its text in output; Read's carries the file in content.
-		const field = typeof out?.output === 'string' ? 'output' : typeof out?.content === 'string' ? 'content' : null
+		// A shell or edit result carries its text in output, Read's the file
+		// in content, and apply_patch's its summary.
+		const field = ['output', 'content', 'summary'].find((key) => typeof out?.[key] === 'string') ?? null
 		const text = typeof out === 'string' ? out : field ? out[field] : null
 		if (text === null) return
 		const briefs: string[] = []

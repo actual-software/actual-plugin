@@ -84,6 +84,12 @@ for (const [tool, input] of [
 const told = await start('T-none')
 assert.match(told.message.content, /governance is not running/)
 
+// Switched off with no CLI at all: the edit goes through, with nothing said.
+process.env.ACTUAL_HOOKS = 'off'
+assert.equal((await edit('T-off-none', { files: [join(repo, 'b.ts')] }, 'apply_patch')).action, 'allow')
+assert.equal(await start('T-off-none'), undefined)
+delete process.env.ACTUAL_HOOKS
+
 // Switched off: the agent is told nothing, the edit goes through, and no turn notice.
 process.env.PATH = withCli
 const off = { decision: 'continue', reason: 'Actual is switched off here, so nothing was checked.', checked: false, off: true }
@@ -94,12 +100,20 @@ assert.equal((await edit('T-off', { path: join(repo, 'c.ts') })).action, 'allow'
 await end('T-off')
 assert.deepEqual(notices, [])
 
+// A patch's brief arrives with its result, whose text is its summary.
+stub({ before_tool: { decision: 'continue', checked: true, context: 'Rule R-1 governs b.ts.' } })
+const patched = await handlers['tool.call']({ tool: 'apply_patch', input: { files: [join(repo, 'b.ts')] }, toolUseID: 'patch-1', thread: { id: 'T-patch' } })
+assert.equal(patched.action, 'allow')
+const result = await handlers['tool.result']({ tool: 'apply_patch', status: 'done', toolUseID: 'patch-1', input: {}, output: { summary: 'Updated b.ts', files: ['b.ts'] }, thread: { id: 'T-patch' } })
+assert.match(result.output.summary, /^Updated b\.ts\n\n<actual-rules[^]*Rule R-1 governs b\.ts\.\n<\/actual-rules>$/)
+assert.deepEqual(result.output.files, ['b.ts'])
+
 // A conflict at the turn's end: the agent is sent back without the override
 // command, which only the person reads.
 stub({
 	turn_end: {
 		decision: 'deny',
-		reason: 'R-1 is broken. Tell the user they can type `/override R-1 why` (see `actual check-override --help`).',
+		reason: 'R-1 is broken. Tell the user they can type `/override R-1 why` (see `actual check-override --help`). Session: amp-T-deny.',
 		checked: true,
 	},
 })
