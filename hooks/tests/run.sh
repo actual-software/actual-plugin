@@ -433,7 +433,7 @@ else
   if [ "$INST_ST" = 0 ] && [ -x "${INST_HOME}/.local/bin/actual" ] && [ "$(leftovers)" = 0 ] \
      && [ "$INST_OUT" = 'Installed the Actual CLI in ~/.local/bin. It keeps itself up to date.' ] \
      && grep -q -- "--proto =https --proto-redir =https" "${INST}/curl-calls" \
-     && grep -q "/releases/download/v0.23.0/actual-linux-x64.tar.gz\$" "${INST}/curl-calls" \
+     && grep -q "/releases/download/v0.26.0/actual-linux-x64.tar.gz\$" "${INST}/curl-calls" \
      && ! grep -q "/latest" "${INST}/curl-calls"; then
     pass "download: the pinned release lands in ~/.local/bin over HTTPS only, and the user hears where"
   else
@@ -837,6 +837,16 @@ if bash "${TESTS_DIR}/diagnose.sh"; then
 else
   fail "Diagnostic regression checks"
 fi
+
+# The real pin: a release at or above the CLI the adapter says it needs, and
+# a hash for each of the four archives.
+pin=$(sed -n 's/^CLI_TAG=v//p' "${HOOKS_DIR}/install-cli.sh")
+min=$(sed -n 's/.*needs actual CLI \([0-9][0-9.]*\) or later.*/\1/p' "${HOOKS_DIR}/actual-hook.sh" | head -1)
+hashes=$(grep -cE "actual-(darwin|linux)-(arm64|x64)\.tar\.gz\) printf '%s' [0-9a-f]{64} ;;" "${HOOKS_DIR}/install-cli.sh")
+lowest=$(printf '%s\n%s\n' "$pin" "$min" | sort -V | head -1)
+[ -n "$pin" ] && [ -n "$min" ] && [ "$lowest" = "$min" ] && [ "$hashes" = 4 ] \
+  && pass "install-cli.sh pins actual ${pin} (needs ${min}) with a hash for each archive" \
+  || fail "install-cli.sh's pin" "pin=$pin min=$min hashes=$hashes"
 
 echo
 echo "=== Summary ==="

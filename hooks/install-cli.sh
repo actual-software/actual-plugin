@@ -52,13 +52,13 @@ INSTALL_BUDGET=18
 #   minisign -Vm SHA256SUMS -p primary.pub && cat SHA256SUMS
 # on that release's files. It must stay at or above the CLI release
 # actual-hook.sh says this plugin needs.
-CLI_TAG=v0.23.0
+CLI_TAG=v0.26.0
 pinned_sha256() {
   case "$1" in
-    actual-darwin-arm64.tar.gz) printf '%s' 34362b62b12e8455dfd33fc8f745866bfd0aa0a5fe41cec4d2d49619bcc45345 ;;
-    actual-darwin-x64.tar.gz) printf '%s' ff8e5b6affccd6bffbac17b36c9baa91b8bcabfc854fd5be7d102b6356eeeccc ;;
-    actual-linux-x64.tar.gz) printf '%s' 2ac504040e5e9b18f09a83b9e5842ece2f683bdf08190801a198003104bade14 ;;
-    actual-linux-arm64.tar.gz) printf '%s' c75f9299609a3ea967706cbc834c72fee5955e3a31829d09b4f04743b269b030 ;;
+    actual-darwin-arm64.tar.gz) printf '%s' c02237058162c44ca713235e290258360db5d328c1e265b7c8427fef40513078 ;;
+    actual-darwin-x64.tar.gz) printf '%s' 173caa7e2c1424aa08478b79e029f9376c3cf4f8ceeaceef7025afae821e2c39 ;;
+    actual-linux-x64.tar.gz) printf '%s' 4c6fd83c801171fe2e0570d90a7f52921a8e59cd3053bbf032b52561da580e64 ;;
+    actual-linux-arm64.tar.gz) printf '%s' 3a6d32a1a4709be1cd7d46a8d9f48afa6a6524206d87702067107adaa5dbbe31 ;;
   esac
 }
 # The same commands as actual-hook.sh names for a missing CLI.
