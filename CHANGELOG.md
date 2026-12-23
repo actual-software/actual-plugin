@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-23
+
 ### Added
 - With Actual CLI 0.25.0 or later, plan checks skip decisions written only for languages your plan doesn't touch. Your agent ends each implementation plan with a line such as `Languages: [typescript, sql]`, naming the languages of the files it will create or edit, and the check also counts the files the plan names. Before you approve a plan, check the line: if it leaves out a language the plan will edit, ask your agent to fix it. Otherwise the plan isn't checked against that language's decisions, though the check at the end of each turn still applies them. The agent is asked for the line only while the plan check is on, in Claude Code and Codex. See [Decisions and rule files](https://docs.actual.ai/concepts/decisions-and-rule-files#languages)
 - When a session starts and the Actual CLI isn't installed, the plugin installs it for you: a release Actual signed, in `~/.local/bin`, or with npm when that's how your PATH is set up. You see where it went, or why it couldn't be installed and the command to install it yourself. It tries at most once a day, skips CI and root, and `ACTUAL_CLI_INSTALL=off` turns it off. If the CLI it installs is too old for the plugin, you still see where it went, with what to run. After that the CLI keeps itself up to date, as before. See [Install the CLI](https://docs.actual.ai/install-cli)
