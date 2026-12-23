@@ -306,9 +306,9 @@ A token that has merely expired is refreshed transparently by `advisor`; `NotLog
 
 ### AdrPathway
 
-**Cause**: An `actual adr` command or flag the current pathway can't take. Signed out, the commands work on the files in `docs/adr/`, so the ones that need Actual AI are refused, such as `accept`, `unpublish`, `create --all` and `create --status draft`. Signed in, `create --deciders` is refused, since a decision in Actual AI has no Deciders line.
+**Cause**: An `actual adr` command or flag the current pathway can't take. Signed out, the commands work on the files in `docs/adr/`, so the ones that need Actual AI are refused, such as `accept`, `unpublish` and `create --all`, and up to actual 0.23.0 `create --status draft`. Signed in, `create --deciders` is refused, since a decision in Actual AI has no Deciders line.
 
-**Display**: Names the command or flag, why it needs the other pathway and what works instead, such as "`--status draft` saves a draft, and a draft lives in Actual AI, which needs `actual login`. Signed out, every decision `create` writes under docs/adr/ is accepted, so leave `--status` out."
+**Display**: Names the command or flag, why it needs the other pathway and what works instead, such as "`--file` sends a decision file to Actual AI, which needs `actual login`. Signed out, a file under docs/adr/ needs no sending: `actual adr check` checks it, and once it's normalized `actual adr refresh` (which the plugin's hooks run) writes its rule file."
 
 **Fix**: Leave the command or flag out, or, when the user wants what only Actual AI does, hand `actual login` to them and run it after they sign in.
 
