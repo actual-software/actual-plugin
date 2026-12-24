@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Amp now checks changes committed during a turn in each repository a tool edits or runs a shell command in, even when the workspace itself is outside Git. See [Amp](README.md#amp)
+
 ## [4.0.0] - 2026-12-23
 
 ### Added

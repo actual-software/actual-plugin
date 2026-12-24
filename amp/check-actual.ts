@@ -5,7 +5,7 @@
 //   node amp/check-actual.ts
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -87,7 +87,7 @@ assert.match(told.message.content, /governance is not running/)
 // Switched off with no CLI at all: the edit goes through, with nothing said.
 process.env.ACTUAL_HOOKS = 'off'
 assert.equal((await edit('T-off-none', { files: [join(repo, 'b.ts')] }, 'apply_patch')).action, 'allow')
-assert.equal(await start('T-off-none'), undefined)
+assert.deepEqual(await start('T-off-none'), {})
 delete process.env.ACTUAL_HOOKS
 
 // Switched off: the agent is told nothing, the edit goes through, and no turn notice.
@@ -95,10 +95,10 @@ process.env.PATH = withCli
 const off = { decision: 'continue', reason: 'Actual is switched off here, so nothing was checked.', checked: false, off: true }
 stub({ session_start: off, turn_start: off, before_tool: off, turn_end: off })
 notices.length = 0
-assert.equal(await start('T-off'), undefined)
+assert.deepEqual(await start('T-off'), {})
 assert.equal((await edit('T-off', { path: join(repo, 'c.ts') })).action, 'allow')
 await end('T-off')
-assert.deepEqual(notices, [])
+assert.equal(notices.length, 0)
 
 // A patch's brief arrives with its result, whose text is its summary.
 stub({ before_tool: { decision: 'continue', checked: true, context: 'Rule R-1 governs b.ts.' } })
@@ -131,7 +131,7 @@ notices.length = 0
 appended.length = 0
 await end('T-ask')
 assert.equal(appended.length, 1)
-assert.deepEqual(notices, [])
+assert.equal(notices.length, 0)
 
 // A CLI that doesn't run at all needs reinstalling, not a bug report.
 writeFileSync(join(bin, 'actual'), '#!/usr/bin/env bash\nexit 1\n')
@@ -149,5 +149,93 @@ await new Promise((ok) => holder.stdout.once('data', ok))
 const upgrading = await edit('T-upd', { path: join(repo, 'e.ts') })
 holder.kill()
 assert.match(upgrading.message, /updating right now/)
+
+// Two independent repositories below a workspace, with no Git root of its own.
+// Record the actual HEAD seen by each hook, including after a tool commits.
+const peers = ['orders', 'payments'].map((name) => join(work, name))
+const git = (dir: string, ...args: string[]) => {
+	const r = spawnSync('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { encoding: 'utf8' })
+	assert.equal(r.status, 0, r.stderr)
+	return r.stdout.trim()
+}
+for (const dir of peers) {
+	mkdirSync(join(dir, '.actual', 'rules'), { recursive: true })
+	writeFileSync(join(dir, '.actual', 'rules', 'a.md'), '# A\n\n**R-1** MUST: x.\n')
+	git(dir, 'init', '-q')
+	git(dir, 'add', '.')
+	git(dir, 'commit', '-qm', dir)
+}
+const log = join(work, 'revisions')
+writeFileSync(log, '')
+writeFileSync(join(bin, 'actual'), `#!/usr/bin/env bash
+[ "$1" = hook ] || exit 0
+printf '["%s","%s",%s]\\n' "$2" "$(git rev-parse HEAD)" "$(cat)" >> "${log}"
+if [ "$2" = turn_end ] && [ "$PWD" = "${peers[1]}" ] && [ -e "${work}/deny" ]; then
+	rm "${work}/deny"
+	printf '{"decision":"deny","checked":true,"reason":"R-1 is broken."}'
+	exit 0
+fi
+printf '{"decision":"continue","checked":true}'
+`)
+process.env.PATH = withCli
+;(await import('./actual.ts')).default({
+	...amp,
+	system: { ...amp.system, workspaceRoot: pathToFileURL(work).href },
+	helpers: {
+		...amp.helpers,
+		shellCommandFromToolCall: (call: any) => call.tool === 'shell_command' ? call.input : null,
+		toolCallsInMessages: (messages: any[]) => messages,
+	},
+})
+type Entry = [string, string, { cwd: string; session_id: string }]
+const entries = (): Entry[] => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+const payments = peers[1]
+const files = peers.map((dir) => join(dir, 'orders.ts'))
+const heads = () => peers.map((dir) => git(dir, 'rev-parse', 'HEAD'))
+const initial = heads()
+const patch = { tool: 'apply_patch', input: { files } }
+const shell = { tool: 'shell_command', input: { dir: payments, command: 'git commit -am update' } }
+const finish = (id: string) => handlers['agent.end']({ thread: { id }, status: 'done', messages: [{ call: patch }, { call: shell }] }, ctx)
+await start('T-both')
+assert.equal((await edit('T-both', patch.input, patch.tool)).action, 'allow')
+for (const dir of peers) {
+	writeFileSync(join(dir, 'orders.ts'), 'export const value = 1\n')
+	git(dir, 'add', 'orders.ts')
+	git(dir, 'commit', '-qm', 'update')
+}
+await edit('T-both', shell.input, shell.tool)
+writeFileSync(join(work, 'deny'), '')
+appended.length = 0
+notices.length = 0
+await finish('T-both')
+const records = entries()
+assert.deepEqual(records.filter(([kind]) => kind === 'turn_start').map(([, head]) => head), initial)
+assert.deepEqual(records.filter(([kind]) => kind === 'turn_end').map(([, head]) => head), heads())
+// The CLI stores one starting revision per session, independent of the rules directory.
+const sessions = peers.map((dir) => {
+	const ids = new Set(records.filter(([, , e]) => e.cwd === dir).map(([, , e]) => e.session_id))
+	assert.equal(ids.size, 1)
+	return [...ids][0]
+})
+assert.notEqual(sessions[0], sessions[1])
+assert.ok(notices.some((s) => s.includes('--session ' + sessions[1])))
+
+// A follow-up with no tools still checks the committed work against its original base.
+writeFileSync(log, '')
+assert.equal(appended.length, 1)
+await handlers['agent.start']({ thread: { id: 'T-both' }, message: appended[0] }, ctx)
+await end('T-both')
+assert.deepEqual(entries().map(([kind, , e]) => [kind, e.session_id]), sessions.map((id) => ['turn_end', id]))
+
+// A new prompt needs a fresh base. Concurrent tools in one repository share it.
+writeFileSync(log, '')
+await start('T-both')
+await Promise.all([edit('T-both', shell.input, shell.tool), edit('T-both', { path: files[1] })])
+await start('T-other')
+await edit('T-other', shell.input, shell.tool)
+const marks = entries().filter(([kind]) => kind === 'turn_start')
+assert.deepEqual(marks.map(([, head]) => head), Array(2).fill(git(payments, 'rev-parse', 'HEAD')))
+assert.equal(marks[0][2].session_id, sessions[1])
+assert.notEqual(marks[1][2].session_id, sessions[1])
 
 console.log('amp/actual.ts: all cases pass')
