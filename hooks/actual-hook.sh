@@ -176,7 +176,17 @@ if [ -z "$rules" ]; then
   fi
   rules=${root:-$PWD}/.actual/rules
 fi
-if ! compgen -G "$rules/*.[mM][dD]" >/dev/null; then
+# Keep this fallback aligned with the CLI's rule_files: regular Markdown
+# files (including hidden files), but no symlinks or bare .md filename.
+has_rule_files() (
+  shopt -s nullglob dotglob
+  for file in "$rules"/*.[mM][dD]; do
+    case "${file##*/}" in .[mM][dD]) continue ;; esac
+    [ -f "$file" ] && [ ! -L "$file" ] && return 0
+  done
+  return 1
+)
+if ! has_rule_files; then
   # A failed install is said here too; a system with no build (status 3) hears
   # it only where rules need the CLI, or it would hear it every day for nothing.
   if [ "$install_status" -eq 1 ]; then
