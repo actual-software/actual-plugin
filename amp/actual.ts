@@ -26,6 +26,7 @@
 // to fix, and a turn that wasn't checked says so. One with `off: true` was
 // switched off by the person, so it says nothing.
 import type { PluginAPI } from '@ampcode/plugin'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
@@ -69,6 +70,9 @@ export default function (amp: PluginAPI) {
 	const repoOf = new Map<string, string | null>()
 	const started = new Set<string>()
 	const followUps = new Map<string, number>()
+	// Parallel tools in a thread must wait for the same starting revision.
+	type Turn = { home: string | null; openings: Map<string, Promise<Answer>> }
+	const turns = new Map<string, Turn>()
 	// An edit's brief, from its tool.call to its tool.result.
 	const editBriefs = new Map<string, string>()
 
@@ -139,33 +143,55 @@ export default function (amp: PluginAPI) {
 		const note = r.stdout.trim()
 		return r.exitCode === 2 || !note ? null : { status: r.exitCode, note }
 	}
-	const session = (thread: string) => `amp-${thread}`
+	// The CLI keeps one turn start per session, even across rules directories.
+	// Preserve the workspace session and give each other checkout a stable one.
+	function session(thread: string, repo: string, turn = turns.get(thread)): string {
+		if (!turn || repo === turn.home) return `amp-${thread}`
+		return `amp-${thread}-${createHash('sha256').update(repo).digest('hex')}`
+	}
 	const abs = (p: string) => (isAbsolute(p) ? p : resolve(root, p))
+
+	async function begin(thread: string, repo: string, prompt?: string): Promise<Answer> {
+		const repos = turns.get(thread)?.openings
+		const pending = repos?.get(repo)
+		if (pending) return pending
+		const opening = hook('turn_start', repo, { session_id: session(thread, repo), prompt })
+		repos?.set(repo, opening)
+		try {
+			const answer = await opening
+			if (unchecked(answer) || answer.decision === 'deny') repos?.delete(repo)
+			return answer
+		} catch (error) {
+			repos?.delete(repo)
+			throw error
+		}
+	}
 
 	amp.on('agent.start', async (event, ctx) => {
 		const thread = event.thread.id
 		// The follow-up continues the turn it answers, as a Stop block does in
 		// Claude Code: a turn_start here would open a new turn, and the CLI
 		// would no longer accept the answer the follow-up asks for.
-		if (event.message.startsWith(FOLLOW_UP)) return
+		if (event.message.startsWith(FOLLOW_UP)) return {}
 		followUps.delete(thread)
 		const repo = await governed(root)
-		if (!repo) return
+		turns.set(thread, { home: repo, openings: new Map() })
+		if (!repo) return {}
 		const first = !started.has(thread)
 		started.add(thread)
 		const said: string[] = []
-		let start = first ? await hook('session_start', repo, { session_id: session(thread), source: 'startup' }) : null
+		let start = first ? await hook('session_start', repo, { session_id: session(thread, repo), source: 'startup' }) : null
 		// A thread that starts with no CLI installs it, and the user hears what happened.
 		const installed = start?.missing ? await installCli() : null
 		if (installed) {
 			await ctx.ui.notify(installed.note)
-			if (installed.status === 0) start = await hook('session_start', repo, { session_id: session(thread), source: 'startup' })
+			if (installed.status === 0) start = await hook('session_start', repo, { session_id: session(thread, repo), source: 'startup' })
 		}
 		if (start?.context) said.push(start.context)
 		// The CLI brings itself up to date as a thread starts, as the plugin's
 		// session start does in Claude Code and Codex; nothing waits for it.
 		if (start && !start.missing && !start.off) void amp.$`bash -c ${'cd "$1" && actual update --auto --budget 20 </dev/null >/dev/null 2>&1'} actual ${repo}`
-		const turn = await hook('turn_start', repo, { session_id: session(thread), prompt: event.message })
+		const turn = await begin(thread, repo, event.message)
 		if (turn.context) said.push(turn.context)
 		// Every turn, not only the first: the CLI can go missing mid-session,
 		// and the agent would otherwise write through the shell instead.
@@ -177,10 +203,10 @@ export default function (amp: PluginAPI) {
 			said.push(
 				`Actual governance is not running in this repository: until the actual CLI works again, edits are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: ${reason}`,
 			)
-		return said.length ? { message: { content: said.join('\n\n') } } : undefined
+		return said.length ? { message: { content: said.join('\n\n') } } : {}
 	})
 
-	amp.on('tool.call', async (event) => {
+	amp.on('tool.call', async (event, ctx) => {
 		// Every file the call writes: an edit, a patch, or a shell's sed -i.
 		const byRepo = new Map<string, string[]>()
 		for (const uri of amp.helpers.filesModifiedByToolCall(event) ?? []) {
@@ -188,9 +214,26 @@ export default function (amp: PluginAPI) {
 			const repo = await governed(file)
 			if (repo) byRepo.set(repo, [...(byRepo.get(repo) ?? []), file])
 		}
+		// A tool may commit its own edits. Discover the same repositories as
+		// agent.end before it runs, including an explicit shell working directory.
+		const thread = event.thread.id
+		if (turns.has(thread)) {
+			const targets = new Set(byRepo.keys())
+			const dir = amp.helpers.shellCommandFromToolCall(event)?.dir
+			const shellRepo = dir && (await governed(abs(dir)))
+			if (shellRepo) targets.add(shellRepo)
+			for (const repo of targets) {
+				const mark = await begin(thread, repo)
+				if (mark.decision !== 'deny' && !unchecked(mark)) continue
+				const message = `Actual couldn't record the starting revision in ${repo}: ${mark.reason ?? 'No answer.'}`
+				if (byRepo.has(repo)) return { action: 'reject-and-continue', message }
+				// Keep the shell available to repair a missing or broken CLI.
+				await ctx.ui.notify(`${message} Commits from this command may be missing from the check.`)
+			}
+		}
 		const briefs: string[] = []
 		for (const [repo, files] of byRepo) {
-			const a = await hook('before_tool', repo, { session_id: session(event.thread.id), tool_kind: 'edit', files })
+			const a = await hook('before_tool', repo, { session_id: session(event.thread.id, repo), tool_kind: 'edit', files })
 			if (a.decision === 'deny' || unchecked(a)) {
 				const why = a.checked ? a.reason : `Actual governance is not running in this repository. Tell the user: ${a.reason} Do not change files in other ways, such as with shell commands, until it works.`
 				return { action: 'reject-and-continue', message: why ?? 'Actual refused this edit.' }
@@ -217,7 +260,7 @@ export default function (amp: PluginAPI) {
 		for (const file of files) {
 			const repo = await governed(file)
 			if (!repo) continue
-			const a = await hook('after_tool', repo, { session_id: session(event.thread.id), tool_kind: 'read', files: [file] })
+			const a = await hook('after_tool', repo, { session_id: session(event.thread.id, repo), tool_kind: 'read', files: [file] })
 			if (a.context) briefs.push(a.context.trim())
 		}
 		// Amp's agents often read with a shell command (cat, head, sed -n); the
@@ -227,7 +270,7 @@ export default function (amp: PluginAPI) {
 			const dir = shell.dir ? abs(shell.dir) : root
 			const repo = await governed(dir)
 			if (repo) {
-				const a = await hook('after_tool', repo, { session_id: session(event.thread.id), cwd: dir, tool_kind: 'shell', command: shell.command })
+				const a = await hook('after_tool', repo, { session_id: session(event.thread.id, repo), cwd: dir, tool_kind: 'shell', command: shell.command })
 				if (a.context) briefs.push(a.context.trim())
 			}
 		}
@@ -237,6 +280,9 @@ export default function (amp: PluginAPI) {
 	})
 
 	amp.on('agent.end', async (event, ctx) => {
+		const thread = event.thread.id
+		const turn = turns.get(thread)
+		turns.delete(thread)
 		if (event.status !== 'done') return
 		// The workspace's repository, whose turns agent.start opened, and every
 		// repository the turn wrote to or ran a command in. The workspace's is
@@ -255,13 +301,19 @@ export default function (amp: PluginAPI) {
 				if (repo) repos.add(repo)
 			}
 		}
+		// A revision may only answer a question, with no new tool calls.
+		// Its messages then omit the repositories of the original edit.
+		for (const repo of turn?.openings.keys() ?? []) {
+			if (!repos.has(repo) && (await governed(repo)) === repo) repos.add(repo)
+		}
 		const denials: string[] = []
 		const overrides: string[] = []
 		for (const repo of repos) {
-			const a = await hook('turn_end', repo, { session_id: session(event.thread.id) })
+			const id = session(thread, repo, turn)
+			const a = await hook('turn_end', repo, { session_id: id })
 			if (a.decision === 'deny' && a.reason) {
 				denials.push(`${repo}:\n${ampOverride(a.reason)}`)
-				if (!asksOnly(a.reason)) overrides.push(overrideCommand(repo, session(event.thread.id)))
+				if (!asksOnly(a.reason)) overrides.push(overrideCommand(repo, id))
 			}
 			if (unchecked(a)) await ctx.ui.notify(`Actual didn't check this turn's changes in ${repo}: ${a.reason}`)
 			else if (a.checked && a.notice && !a.notice.startsWith('impl-check found no diff')) await ctx.ui.notify(a.notice)
@@ -276,6 +328,7 @@ export default function (amp: PluginAPI) {
 		}
 		if (overrides.length) await ctx.ui.notify(`Actual sent your agent back over conflicts with your ADRs. ${keep}`)
 		followUps.set(event.thread.id, n)
+		if (turn) turns.set(thread, turn)
 		// Steered, so the verdict isn't queued behind messages that arrived during the check.
 		await ctx.thread.appendUserMessage({ type: 'user-message', content: `${FOLLOW_UP}\n\n${denials.join('\n\n')}` }, { steer: true })
 	})
