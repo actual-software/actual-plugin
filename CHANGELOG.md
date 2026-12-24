@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Amp picks up the first decision you add to an open workspace and stops checking a repository when you switch to a branch without `.actual/rules/`. See [Amp](README.md#amp)
+
 ## [4.0.0] - 2026-12-23
 
 ### Added
