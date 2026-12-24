@@ -184,6 +184,12 @@ if [ "$st" = 0 ] && [ "$(out .hookSpecificOutput.permissionDecision)" = deny ]; 
 else
   fail "no CLI missed a hidden rule" "out=$(cat "${WORK}/out")"
 fi
+st=$(ah before_tool edit "" "${WORK}/rule-parity" SHELLOPTS=noglob)
+if [ "$st" = 0 ] && [ "$(out .hookSpecificOutput.permissionDecision)" = deny ]; then
+  pass "no CLI: a rule still denies edits with globbing disabled"
+else
+  fail "no CLI missed a rule with globbing disabled" "out=$(cat "${WORK}/out")"
+fi
 rm -f "$PARITY_RULES/.hidden.Md"
 mkdir "$PARITY_RULES/folder.md"
 printf '# Bare name\n' > "$PARITY_RULES/.md"

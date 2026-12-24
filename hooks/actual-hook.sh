@@ -178,7 +178,9 @@ if [ -z "$rules" ]; then
 fi
 # Keep this fallback aligned with the CLI's rule_files: regular Markdown
 # files (including hidden files), but no symlinks or bare .md filename.
+# set +f: an inherited noglob (SHELLOPTS) would hide every rule file.
 has_rule_files() (
+  set +f
   shopt -s nullglob dotglob
   for file in "$rules"/*.[mM][dD]; do
     case "${file##*/}" in .[mM][dD]) continue ;; esac
