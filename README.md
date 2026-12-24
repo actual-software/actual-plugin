@@ -131,6 +131,10 @@ Both agents run the same hook scripts and the same CLI, so the rules, the verdic
 
 The [Codex guide](https://docs.actual.ai/guides/codex) covers each difference, the picker and unattended runs such as `codex exec`.
 
+### Telemetry
+
+Actual CLI sends usage telemetry to help us improve the product, never your code, diffs, file contents, or rule text. When you're signed in, usage is linked to your organization and members can see summaries in Actual. With the CLI release after 0.26.0, you'll see a one-time notice about telemetry for ADR reports on your first Claude Code or Codex session if you haven't seen it in a terminal. To turn off the CLI's telemetry, run `actual config set telemetry.enabled false`, or set `ACTUAL_NO_TELEMETRY=1` for a single shell or CI job. That also stops the end-of-turn question asking your agent which decisions it used, so the agent no longer runs `actual rules report-use` (the command the plugin approves automatically so it can answer). See [Privacy and telemetry](https://docs.actual.ai/resources/privacy-and-telemetry) for details on what's sent.
+
 ### More in the docs
 
 - [The plan and change checks](https://docs.actual.ai/concepts/plan-and-change-checks), [overrides](https://docs.actual.ai/guides/overrides) and [rule briefing](https://docs.actual.ai/guides/rule-briefs)
