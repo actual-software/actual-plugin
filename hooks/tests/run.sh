@@ -173,6 +173,28 @@ if [ "$st" = 0 ] && agent_told "$reason" "$missing"; then
 else
   fail "no CLI did not deny the edit" "out=$(cat "${WORK}/out")"
 fi
+# The adapter's fallback counts the same regular Markdown rule files as the CLI.
+PARITY_RULES="${WORK}/rule-parity/.actual/rules"
+mkdir -p "$PARITY_RULES"
+git -C "${WORK}/rule-parity" init -q
+printf '# Hidden rule\n' > "$PARITY_RULES/.hidden.Md"
+st=$(ah before_tool edit "" "${WORK}/rule-parity")
+if [ "$st" = 0 ] && [ "$(out .hookSpecificOutput.permissionDecision)" = deny ]; then
+  pass "no CLI: a hidden mixed-case Markdown rule still denies edits"
+else
+  fail "no CLI missed a hidden rule" "out=$(cat "${WORK}/out")"
+fi
+rm -f "$PARITY_RULES/.hidden.Md"
+mkdir "$PARITY_RULES/folder.md"
+printf '# Bare name\n' > "$PARITY_RULES/.md"
+printf '# External rule\n' > "${WORK}/external-rule.md"
+ln -s "${WORK}/external-rule.md" "$PARITY_RULES/link.md"
+st=$(ah before_tool edit "" "${WORK}/rule-parity")
+if silent "$st"; then
+  pass "no CLI: directories, symlinks and a bare .md are not rule files"
+else
+  fail "no CLI counted non-rule entries" "out=$(cat "${WORK}/out")"
+fi
 st=$(ah "before_tool codex" patch "" "${WITH_RULES}/sub")
 if [ "$(out .hookSpecificOutput.permissionDecision)" = deny ]; then
   pass "no CLI: Codex's apply_patch is denied, from a folder below the root"
