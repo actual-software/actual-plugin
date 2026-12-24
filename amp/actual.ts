@@ -66,7 +66,6 @@ const overrideCommand = (repo: string, session: string) => `cd ${quote(repo)} &&
 
 export default function (amp: PluginAPI) {
 	const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd()
-	const repoOf = new Map<string, string | null>()
 	const started = new Set<string>()
 	const followUps = new Map<string, number>()
 	// An edit's brief, from its tool.call to its tool.result.
@@ -114,7 +113,9 @@ export default function (amp: PluginAPI) {
 
 	// The git repository holding a file, when it has rule files. A file in a
 	// folder that doesn't exist yet belongs to its nearest existing folder's.
-	async function governed(file: string): Promise<string | null> {
+	// Share lookups only within one event. A checkout can gain or lose
+	// .actual/rules between events, even in the same thread.
+	async function governed(file: string, repoOf = new Map<string, string | null>()): Promise<string | null> {
 		let dir = existsSync(file) && statSync(file).isDirectory() ? file : dirname(file)
 		while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir)
 		if (!repoOf.has(dir)) {
@@ -182,10 +183,11 @@ export default function (amp: PluginAPI) {
 
 	amp.on('tool.call', async (event) => {
 		// Every file the call writes: an edit, a patch, or a shell's sed -i.
+		const repoOf = new Map<string, string | null>()
 		const byRepo = new Map<string, string[]>()
 		for (const uri of amp.helpers.filesModifiedByToolCall(event) ?? []) {
 			const file = abs(amp.helpers.filePathFromURI(uri))
-			const repo = await governed(file)
+			const repo = await governed(file, repoOf)
 			if (repo) byRepo.set(repo, [...(byRepo.get(repo) ?? []), file])
 		}
 		const briefs: string[] = []
@@ -242,8 +244,9 @@ export default function (amp: PluginAPI) {
 		// repository the turn wrote to or ran a command in. The workspace's is
 		// checked even after a turn with no tool calls: changes made outside the
 		// agent, such as in a terminal, are still the turn's to answer for.
+		const repoOf = new Map<string, string | null>()
 		const repos = new Set<string>()
-		const home = await governed(root)
+		const home = await governed(root, repoOf)
 		if (home) repos.add(home)
 		for (const c of amp.helpers.toolCallsInMessages(event.messages) as any[]) {
 			const call = c.call ?? c
@@ -251,7 +254,7 @@ export default function (amp: PluginAPI) {
 			const shell = amp.helpers.shellCommandFromToolCall(call)
 			if (shell?.dir) paths.push(shell.dir)
 			for (const p of paths) {
-				const repo = await governed(abs(p))
+				const repo = await governed(abs(p), repoOf)
 				if (repo) repos.add(repo)
 			}
 		}

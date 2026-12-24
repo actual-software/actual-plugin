@@ -5,7 +5,7 @@
 //   node amp/check-actual.ts
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -70,6 +70,41 @@ const start = (id: string) => handlers['agent.start']({ thread: { id }, message:
 const edit = (id: string, input: Record<string, unknown>, tool = 'create_file') =>
 	handlers['tool.call']({ tool, input, toolUseID: `t${++thread}`, thread: { id } })
 const end = (id: string) => handlers['agent.end']({ thread: { id }, status: 'done', messages: [] }, ctx)
+
+// A branch switch can add or remove the first decision without reloading the plugin.
+process.env.PATH = withCli
+stub({ before_tool: { decision: 'deny', checked: true, reason: 'R-1' } })
+const rules = join(repo, '.actual', 'rules')
+const saved = join(work, 'saved-rules')
+const calls = join(work, 'calls')
+const hookCalls = () => readFileSync(calls, 'utf8').split('\n').filter((line) => line.startsWith('hook '))
+const turn = async (id: string) => {
+	writeFileSync(calls, '')
+	await start(id)
+	const { action } = await edit(id, { path: join(repo, 'orders.ts') })
+	await end(id)
+	return { action, hooks: hookCalls() }
+}
+const withoutRules = { action: 'allow', hooks: [] }
+const withRules = { action: 'reject-and-continue', hooks: ['hook session_start', 'hook turn_start', 'hook before_tool', 'hook turn_end'] }
+renameSync(rules, saved)
+assert.deepEqual(await turn('T-switch'), withoutRules)
+renameSync(saved, rules)
+assert.deepEqual(await turn('T-switch'), withRules)
+assert.deepEqual(await turn('T-new'), withRules)
+renameSync(rules, saved)
+assert.deepEqual(await turn('T-switch'), withoutRules)
+renameSync(saved, rules)
+assert.deepEqual(await turn('T-switch'), { ...withRules, hooks: withRules.hooks.slice(1) })
+
+// The first decision can also arrive between the prompt and an edit.
+renameSync(rules, saved)
+writeFileSync(calls, '')
+await start('T-edit')
+renameSync(saved, rules)
+assert.equal((await edit('T-edit', { path: join(repo, 'orders.ts') })).action, 'reject-and-continue')
+await end('T-edit')
+assert.deepEqual(hookCalls(), ['hook before_tool', 'hook turn_end'])
 
 // No CLI: an edit into a folder that doesn't exist yet, or a patch, is refused.
 process.env.PATH = noCli
