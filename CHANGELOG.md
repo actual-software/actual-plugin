@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When an Amp turn fails or you cancel it, Actual checks the changes it left behind, including commits that the next prompt would miss. You see any conflicts or a warning if the check couldn't run. The turn stays stopped. See [Plan and change checks](https://docs.actual.ai/concepts/plan-and-change-checks)
+
 ## [4.0.0] - 2026-12-23
 
 ### Added
