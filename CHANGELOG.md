@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When an Amp edit fails or is cancelled, its result still includes the rules that apply to the files. If one checkout refuses a patch, the refusal includes the rules already returned for other checkouts. See [Rule briefing](https://docs.actual.ai/guides/rule-briefs)
+
 ## [4.0.0] - 2026-12-23
 
 ### Added

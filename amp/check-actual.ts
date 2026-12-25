@@ -87,7 +87,7 @@ assert.match(told.message.content, /governance is not running/)
 // Switched off with no CLI at all: the edit goes through, with nothing said.
 process.env.ACTUAL_HOOKS = 'off'
 assert.equal((await edit('T-off-none', { files: [join(repo, 'b.ts')] }, 'apply_patch')).action, 'allow')
-assert.equal(await start('T-off-none'), undefined)
+assert.deepEqual(await start('T-off-none'), {})
 delete process.env.ACTUAL_HOOKS
 
 // Switched off: the agent is told nothing, the edit goes through, and no turn notice.
@@ -95,10 +95,10 @@ process.env.PATH = withCli
 const off = { decision: 'continue', reason: 'Actual is switched off here, so nothing was checked.', checked: false, off: true }
 stub({ session_start: off, turn_start: off, before_tool: off, turn_end: off })
 notices.length = 0
-assert.equal(await start('T-off'), undefined)
+assert.deepEqual(await start('T-off'), {})
 assert.equal((await edit('T-off', { path: join(repo, 'c.ts') })).action, 'allow')
 await end('T-off')
-assert.deepEqual(notices, [])
+assert.equal(notices.length, 0)
 
 // A patch's brief arrives with its result, whose text is its summary.
 stub({ before_tool: { decision: 'continue', checked: true, context: 'Rule R-1 governs b.ts.' } })
@@ -107,6 +107,69 @@ assert.equal(patched.action, 'allow')
 const result = await handlers['tool.result']({ tool: 'apply_patch', status: 'done', toolUseID: 'patch-1', input: {}, output: { summary: 'Updated b.ts', files: ['b.ts'] }, thread: { id: 'T-patch' } })
 assert.match(result.output.summary, /^Updated b\.ts\n\n<actual-rules[^]*Rule R-1 governs b\.ts\.\n<\/actual-rules>$/)
 assert.deepEqual(result.output.files, ['b.ts'])
+
+// The CLI records each decision once, as soon as before_tool writes its
+// answer. If the patch fails, neither a read nor a retry can recover it.
+const patchCall = (thread: string, toolUseID: string, files = [join(repo, 'b.ts')]) =>
+	({ tool: 'apply_patch', thread: { id: thread }, toolUseID, input: { files } })
+const ruleBlock = result.output.summary.slice('Updated b.ts\n\n'.length)
+for (const status of ['error', 'cancelled'] as const) {
+	const call = patchCall('T-patch', status)
+	const output = { files: [], code: 1 }
+	const error = 'Patch did not apply.\nOriginal line changed.'
+	assert.equal((await handlers['tool.call'](call)).action, 'allow')
+	const failed = await handlers['tool.result']({ ...call, status, error, output })
+	assert.deepEqual(failed, { status, error: error + '\n\n' + ruleBlock, output })
+	assert.equal(await handlers['tool.result']({ ...call, status, error }), undefined)
+	// No pending brief means the original result stands, even on a read.
+	assert.equal(await handlers['tool.result']({ ...call, tool: 'Read', status, input: { path: join(repo, 'b.ts') }, error }), undefined)
+}
+
+// A tool ID belongs to its thread. Finish two calls in reverse order.
+const first = patchCall('T-first', 'same')
+const second = patchCall('T-second', 'same')
+assert.equal((await handlers['tool.call'](first)).action, 'allow')
+stub({ before_tool: { decision: 'continue', checked: true, context: 'Rule R-2.' } })
+assert.equal((await handlers['tool.call'](second)).action, 'allow')
+const stopped = await handlers['tool.result']({ ...second, status: 'cancelled' })
+assert.equal(stopped.status, 'cancelled')
+assert.match(stopped.error, /^<actual-rules[^]*\nRule R-2\.\n<\/actual-rules>$/)
+assert.doesNotMatch(stopped.error, /R-1/)
+const finished = await handlers['tool.result']({ ...first, status: 'done', output: 'Saved' })
+assert.deepEqual(finished, { status: 'done', output: 'Saved\n\n' + ruleBlock })
+
+// A successful edit can also have no output to append to.
+const empty = patchCall('T-empty', 'empty')
+assert.equal((await handlers['tool.call'](empty)).action, 'allow')
+assert.deepEqual(await handlers['tool.result']({ ...empty, status: 'done' }), { status: 'done', output: stopped.error })
+
+// A later repository may refuse the patch before there is a tool result.
+const other = join(work, 'other')
+mkdirSync(join(other, '.actual', 'rules'), { recursive: true })
+writeFileSync(join(other, '.actual', 'rules', 'other.md'), '# Other\n\n**R-2** MUST: y.\n')
+assert.equal(spawnSync('git', ['init', '-q', other]).status, 0)
+for (const refusal of [
+	{ decision: 'deny', checked: true, reason: 'Edit refused.' },
+	{ decision: 'continue', checked: false, reason: 'Check unavailable.' },
+]) {
+	writeFileSync(join(bin, 'actual'), `#!/usr/bin/env bash
+cat >/dev/null
+if [ -f .actual/rules/other.md ]; then
+  echo '${JSON.stringify(refusal)}'
+else
+  echo '{"decision":"continue","checked":true,"context":"Rule R-1 governs b.ts."}'
+fi
+`)
+	const call = patchCall('T-both', refusal.decision, [join(repo, 'b.ts'), join(other, 'c.ts')])
+	const rejected = await handlers['tool.call'](call)
+	assert.equal(rejected.action, 'reject-and-continue')
+	assert.ok(rejected.message.includes(refusal.reason))
+	assert.ok(rejected.message.endsWith('\n\n' + ruleBlock))
+	assert.equal(rejected.message.split('<actual-rules').length, 2)
+	assert.equal(await handlers['tool.result']({ ...call, status: 'error' }), undefined)
+}
+assert.equal(appended.length, 0)
+assert.equal(notices.length, 0)
 
 // A conflict at the turn's end: the agent is sent back without the override
 // command, which only the person reads.
@@ -131,7 +194,7 @@ notices.length = 0
 appended.length = 0
 await end('T-ask')
 assert.equal(appended.length, 1)
-assert.deepEqual(notices, [])
+assert.equal(notices.length, 0)
 
 // A CLI that doesn't run at all needs reinstalling, not a bug report.
 writeFileSync(join(bin, 'actual'), '#!/usr/bin/env bash\nexit 1\n')
