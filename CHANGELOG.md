@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Amp now lets the first prompt generate missing rules from accepted decisions in `docs/adr/`. If you set `ACTUAL_RULES_DIR`, Amp uses that folder for checks, briefs and the override command even when the checkout has no top-level `.actual/rules/`. See [Settings](https://docs.actual.ai/plugin/settings)
+
 ## [4.0.0] - 2026-12-23
 
 ### Added
