@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When a session starts without the CLI, the plugin leaves an existing file or link at `~/.local/bin/actual` in place, even if it appears during the download. See [Install the CLI](https://docs.actual.ai/install-cli)
+
 ## [4.0.0] - 2026-12-23
 
 ### Added
