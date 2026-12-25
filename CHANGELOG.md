@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - The first Claude Code or Codex session you start tells you once that the Actual CLI sends telemetry for free reports about ADR use and effectiveness, and how to turn it off, which also stops your agent's end-of-turn question about which decisions it used, so it no longer runs the `actual rules report-use` command the plugin approves for that answer. When you sign in with `ACTUAL_TOKEN` or to another organization, a session start says once what signing in changes. Nothing is shown on a resume, compact, clear or fork, in a `claude -p` run or unattended mode, or with telemetry off. The CLI shows it through `actual hook session_start`, so it needs the Actual CLI release after 0.26.0. Prompted by @pdej7 in [#158](https://github.com/actual-software/actual-plugin/issues/158). See [Privacy and telemetry](https://docs.actual.ai/resources/privacy-and-telemetry)
 
+### Fixed
+- When a session starts without the CLI, the plugin leaves an existing file or link at `~/.local/bin/actual` in place, even if it appears during the download. See [Install the CLI](https://docs.actual.ai/install-cli)
+
 ## [4.0.0] - 2026-12-23
 
 ### Added

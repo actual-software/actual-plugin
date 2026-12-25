@@ -356,6 +356,9 @@ printf '%s\n' "\$*" >> "${INST}/curl-calls"
 out=""
 while [ \$# -gt 1 ]; do [ "\$1" = -o ] && out=\$2; shift; done
 [ -f "${INST}/serve/\${1##*/}" ] && [ -n "\$out" ] && cp "${INST}/serve/\${1##*/}" "\$out" || exit 22
+if [ -e "${INST}/arriving" ]; then
+  mv "${INST}/arriving" "\$HOME/.local/bin/actual" || exit 1
+fi
 EOF
 cat > "${INST}/fakes/uname" <<'EOF'
 #!/usr/bin/env bash
@@ -412,9 +415,12 @@ serve() { rm -f "${INST}/serve/"*; [ -z "${1:-}" ] || cp "${INST}/$1" "${INST}/s
 # Sets INST_HOME, INST_OUT and INST_ST. The first argument is put on PATH
 # after the fakes; "local" means the fresh HOME's ~/.local/bin.
 run_install() {
+  INST_HOME=$(mktemp -d "${INST}/home.XXXXXX")
+  install_in_home "$@"
+}
+install_in_home() {
   local extra="${1:-}"
   shift
-  INST_HOME=$(mktemp -d "${INST}/home.XXXXXX")
   rm -f "${INST}/curl-calls" "${INST}/npm-calls" "${INST}/ran"
   [ "$extra" = local ] && extra="${INST_HOME}/.local/bin"
   INST_OUT=$(env -u CI -u ACTUAL_CLI_INSTALL -u ACTUAL_HOOK_CACHE_DIR -u XDG_CACHE_HOME HOME="$INST_HOME" \
@@ -450,6 +456,61 @@ else
   [ "$st" = 2 ] && [ ! -s "${INST}/again" ] \
     && pass "an installed CLI in ~/.local/bin: silent, exit 2" \
     || fail "a second run after an install" "st=$st out=$(cat "${INST}/again")"
+
+  # A missing CLI needn't mean the name is free. Keep ~/.local/bin off PATH
+  # here so the shell can't find the non-executable file as a command.
+  conflict="Actual couldn't install its CLI: the path ~/.local/bin/actual already exists."
+  INST_HOME=$(mktemp -d "${INST}/home.XXXXXX")
+  mkdir -p "${INST_HOME}/.local/bin"
+  target="${INST_HOME}/.local/bin/actual"
+  printf 'local settings\n' > "$target"
+  install_in_home ""
+  [ "$INST_ST" = 1 ] && [[ $INST_OUT == "$conflict"* ]] && [ ! -e "${INST}/curl-calls" ] \
+    && [ ! -x "$target" ] && [ "$(cat "$target")" = 'local settings' ] && [ "$(leftovers)" = 0 ] \
+    && pass "download: preserves a non-executable file without fetching" \
+    || fail "existing file" "st=$INST_ST out=[$INST_OUT]"
+
+  INST_HOME=$(mktemp -d "${INST}/home.XXXXXX")
+  mkdir -p "${INST_HOME}/.local/bin"
+  target="${INST_HOME}/.local/bin/actual"
+  ln -s missing "$target"
+  install_in_home ""
+  [ "$INST_ST" = 1 ] && [[ $INST_OUT == "$conflict"* ]] && [ ! -e "${INST}/curl-calls" ] \
+    && [ "$(readlink "$target")" = missing ] && [ "$(leftovers)" = 0 ] \
+    && pass "download: preserves a dangling link without fetching" \
+    || fail "dangling link" "st=$INST_ST out=[$INST_OUT]"
+
+  # The fake download puts an entry in place after the initial lookup.
+  printf 'saved during download\n' > "${INST}/arriving"
+  run_install local
+  [ "$INST_ST" = 1 ] && [[ $INST_OUT == "$conflict"* ]] && [ "$(leftovers)" = 0 ] \
+    && [ "$(cat "${INST_HOME}/.local/bin/actual")" = 'saved during download' ] \
+    && pass "download: preserves a file created during the download" \
+    || fail "late file" "st=$INST_ST out=[$INST_OUT]"
+
+  mkdir "${INST}/arriving"
+  run_install local
+  [ "$INST_ST" = 1 ] && [[ $INST_OUT == "$conflict"* ]] && [ "$(leftovers)" = 0 ] \
+    && [ -d "${INST_HOME}/.local/bin/actual" ] && [ ! -e "${INST_HOME}/.local/bin/actual/actual" ] \
+    && pass "download: never installs inside a directory that appeared meanwhile" \
+    || fail "late directory" "st=$INST_ST out=[$INST_OUT]"
+
+  ln "${INST}/pkg/actual" "${INST}/arriving"
+  run_install local
+  [ "$INST_ST" = 2 ] && [ -z "$INST_OUT" ] && [ "$(leftovers)" = 0 ] \
+    && [ "${INST_HOME}/.local/bin/actual" -ef "${INST}/pkg/actual" ] \
+    && pass "download: leaves an executable that got there first in place, silently" \
+    || fail "concurrent install" "st=$INST_ST out=[$INST_OUT]"
+
+  # A filesystem without hard links mustn't cause an overwriting fallback.
+  printf '#!/bin/sh\nexit 1\n' > "${INST}/fakes/ln"
+  chmod +x "${INST}/fakes/ln"
+  run_install local
+  rm -f "${INST}/fakes/ln"
+  [ "$INST_ST" = 1 ] && [[ $INST_OUT == *"couldn't create a hard link in ~/.local/bin."* ]] \
+    && [ ! -e "${INST_HOME}/.local/bin/actual" ] && [ "$(leftovers)" = 0 ] \
+    && pass "download: reports a failed link and cleans up" \
+    || fail "failed link" "st=$INST_ST out=[$INST_OUT]"
 
   run_install ""
   case "$INST_OUT" in
