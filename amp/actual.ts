@@ -18,8 +18,8 @@
 //   agent.end          turn_end       a deny sends the agent back with the reason
 //
 // Amp fires agent.end once the turn is over, so a deny is a steered follow-up
-// message, not a block inside the turn. Each repository with `.actual/rules/`
-// that the thread works in is checked on its own.
+// message, not a block inside the turn. Each repository the thread
+// works in is checked against its own rules.
 //
 // An answer with `checked: false`, or a CLI that is missing or can't answer,
 // is never a pass: in a repository with rules, edits are rejected with what
@@ -27,7 +27,7 @@
 // switched off by the person, so it says nothing.
 import type { PluginAPI } from '@ampcode/plugin'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 type Answer = { decision: 'allow' | 'deny' | 'continue'; reason?: string; context?: string; notice?: string; checked: boolean; off?: boolean; missing?: boolean }
@@ -63,7 +63,38 @@ function ampOverride(reason: string): string {
 // broken, so there is nothing to keep.
 const asksOnly = (reason: string) => reason.startsWith('Nothing for you to do:') || reason.startsWith('Which of these ADRs did you use this turn?')
 const quote = (path: string) => `'${path.replace(/'/g, `'\\''`)}'`
-const overrideCommand = (repo: string, session: string) => `cd ${quote(repo)} && actual check-override --session ${session}`
+function overrideCommand(repo: string, session: string): string {
+	const rules = process.env.ACTUAL_RULES_DIR
+	// The terminal command takes an explicit flag, even when the hooks inherited the setting.
+	return `cd ${quote(repo)} && actual check-override --session ${session}` + (rules ? ` --rules-dir=${quote(rules)}` : '')
+}
+
+// The CLI runs after cd to the checkout. Keep the actual path intact: a
+// symlink followed by .. need not lead back to its lexical parent.
+function rulesDir(repo: string): string {
+	const dir = process.env.ACTUAL_RULES_DIR || '.actual/rules'
+	return isAbsolute(dir) ? dir : `${repo}/${dir}`
+}
+
+// Match the CLI's rule_files, including hidden files but excluding a bare
+// .md, directories and symlinks. An empty folder must not block edits.
+function hasRules(dir: string): boolean {
+	try {
+		return readdirSync(dir, { withFileTypes: true }).some((entry) => entry.isFile() && entry.name.length > 3 && entry.name.toLowerCase().endsWith('.md'))
+	} catch (error) {
+		// Only a missing directory means no rules. Leave other I/O failures to the CLI.
+		const code = (error as NodeJS.ErrnoException).code
+		return code !== 'ENOENT' && code !== 'ENOTDIR'
+	}
+}
+
+// A prompt can create the rules it needs. As in the CLI's Ctx::refresh,
+// only a normalized <root>/.actual/rules is generated from <root>/docs/adr.
+// Leave the decision about which records are accepted to the CLI.
+function canRefresh(dir: string): boolean {
+	const path = resolve(dir)
+	return process.env.ACTUAL_ADR_REFRESH !== 'off' && path.endsWith('/.actual/rules') && existsSync(join(dirname(dirname(path)), 'docs', 'adr'))
+}
 
 export default function (amp: PluginAPI) {
 	const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd()
@@ -115,20 +146,25 @@ export default function (amp: PluginAPI) {
 		}
 	}
 
+	async function checkout(dir: string): Promise<string | null> {
+		const r = await amp.$`git -C ${dir} rev-parse --show-toplevel`
+		return (r.exitCode === 0 && r.stdout.trim()) || null
+	}
+
 	// The git repository holding a file, when it has rule files. A file in a
 	// folder that doesn't exist yet belongs to its nearest existing folder's.
-	// Share lookups only within one event. A checkout can gain or lose
-	// .actual/rules between events, even in the same thread.
+	// Share lookups only within one event. A checkout can gain or lose its
+	// rules between events, even in the same thread.
 	async function governed(file: string, repoOf = new Map<string, string | null>()): Promise<string | null> {
 		let dir = existsSync(file) && statSync(file).isDirectory() ? file : dirname(file)
 		while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir)
 		if (!repoOf.has(dir)) {
-			const r = await amp.$`git -C ${dir} rev-parse --show-toplevel`
-			const top = r.exitCode === 0 ? r.stdout.trim() : ''
-			repoOf.set(dir, top && existsSync(join(top, '.actual', 'rules')) ? top : null)
+			const top = await checkout(dir)
+			repoOf.set(dir, top && hasRules(rulesDir(top)) ? top : null)
 		}
 		return repoOf.get(dir)!
 	}
+
 	// Installs the CLI with the installer this file carries (status 0), or says
 	// why it couldn't (1, or 3 for a system with no build); null when it did
 	// nothing: see hooks/install-cli.sh.
@@ -175,15 +211,20 @@ export default function (amp: PluginAPI) {
 		// would no longer accept the answer the follow-up asks for.
 		if (event.message.startsWith(FOLLOW_UP)) return {}
 		followUps.delete(thread)
-		const repo = await governed(root)
+		const repo = await checkout(root)
 		turns.set(thread, { home: repo, openings: new Map() })
 		if (!repo) return {}
+		const rules = rulesDir(repo)
+		const active = hasRules(rules)
+		if (!active && !canRefresh(rules)) return {}
 		const first = !started.has(thread)
 		started.add(thread)
 		const said: string[] = []
 		let start = first ? await hook('session_start', repo, { session_id: session(thread, repo), source: 'startup' }) : null
-		// A thread that starts with no CLI installs it, and the user hears what happened.
-		const installed = start?.missing ? await installCli() : null
+		// Documents alone do not establish that a repository uses Actual.
+		// Only install a missing CLI automatically where there are rule files.
+		const installed = active && start?.missing ? await installCli() : null
+		if (!active && start?.missing) started.delete(thread)
 		if (installed) {
 			await ctx.ui.notify(installed.note)
 			if (installed.status === 0) start = await hook('session_start', repo, { session_id: session(thread, repo), source: 'startup' })
@@ -200,10 +241,13 @@ export default function (amp: PluginAPI) {
 		const refused = unchecked(turn) ? turn.reason : start && unchecked(start) ? start.reason : undefined
 		// A CLI just installed but refused, such as one too old, still says where it went.
 		const reason = failed ?? (refused && installed?.status === 0 ? `${installed.note} ${refused}` : refused)
-		if (reason)
+		if (reason && !hasRules(rules)) {
+			said.push(`Actual couldn't refresh this repository's decisions. No rule files are available to check edits. Tell the user: ${reason}`)
+		} else if (reason) {
 			said.push(
 				`Actual governance is not running in this repository: until the actual CLI works again, edits are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: ${reason}`,
 			)
+		}
 		return said.length ? { message: { content: said.join('\n\n') } } : {}
 	})
 
@@ -277,7 +321,7 @@ export default function (amp: PluginAPI) {
 			}
 		}
 		if (!briefs.length) return
-		const appended = `${text}\n\n<actual-rules note="Architecture rules committed in .actual/rules/ that govern this file. Follow them; the turn's diff is checked against them when it ends.">\n${briefs.join('\n\n')}\n</actual-rules>`
+		const appended = `${text}\n\n<actual-rules note="Architecture rules that govern this file. Follow them; the turn's diff is checked against them when it ends.">\n${briefs.join('\n\n')}\n</actual-rules>`
 		return { status: 'done', output: typeof out === 'string' ? appended : { ...out, [field!]: appended } }
 	})
 

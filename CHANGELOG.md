@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Amp picks up the first decision you add to an open workspace and stops checking a repository when you switch to a branch without `.actual/rules/`. See [Amp](README.md#amp)
 - Amp now checks changes committed during a turn in each repository a tool edits or runs a shell command in, even when the workspace itself is outside Git. See [Amp](README.md#amp)
+- Amp now lets the first prompt generate missing rules from accepted decisions in `docs/adr/`. If you set `ACTUAL_RULES_DIR`, Amp uses that folder for checks, briefs and the override command even when the checkout has no top-level `.actual/rules/`. See [Settings](https://docs.actual.ai/plugin/settings)
 
 ### Changed
 - In the `actual` skill, the `actual impl-check` row now notes that piped stdin is read until it closes (and an empty pipe counts as nothing to check even on a dirty tree), so callers in piped shells should add `< /dev/null`. Thanks @georgeu2000. See [impl-check](https://docs.actual.ai/cli/impl-check).
