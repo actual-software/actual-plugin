@@ -470,12 +470,23 @@ fi
 
 # --- The release archive, into ~/.local/bin ---
 
+# An executable may have arrived since the first lookup. A different file
+# or a dangling link belongs to the user, even though it can't run.
+check_destination() {
+  local dest="\${INSTALL_DIR}/actual"
+  [ -f "$dest" ] && [ -x "$dest" ] && exit 2
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    failed "the path ~/.local/bin/actual already exists"
+  fi
+}
+check_destination
+
 command -v curl >/dev/null 2>&1 || failed "curl isn't installed"
 command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 \\
   || failed "neither sha256sum nor shasum is installed to check the download"
 mkdir -p "$INSTALL_DIR" 2>/dev/null && [ -w "$INSTALL_DIR" ] || failed "it can't write to ~/.local/bin"
 
-# Everything is unpacked next to its final place, so the last step is one rename.
+# Unpack on the same filesystem so the verified file can be hard-linked into place.
 work=$(mktemp -d "\${INSTALL_DIR}/.actual-install.XXXXXX" 2>/dev/null) || failed "it can't write to ~/.local/bin"
 trap 'rm -rf "$work"' EXIT
 
@@ -489,7 +500,14 @@ tar -xzf "\${work}/\${archive}" -C "$work" actual 2>/dev/null && [ -f "\${work}/
   || failed "the download couldn't be unpacked"
 chmod 755 "\${work}/actual"
 within_budget "\${work}/actual" --version || failed "the downloaded CLI doesn't run on this system"
-mv -f "\${work}/actual" "\${INSTALL_DIR}/actual" || failed "it can't write to ~/.local/bin"
+
+# Create the name only if it is still free. Give ln the parent so a directory
+# named actual can't turn the destination into actual/actual. The EXIT trap
+# removes the temporary name, leaving the new link in place.
+if ! ln "\${work}/actual" "\${INSTALL_DIR}/" 2>/dev/null; then
+  check_destination
+  failed "it couldn't create a hard link in ~/.local/bin"
+fi
 
 if on_path "$INSTALL_DIR"; then
   printf '%s\\n' 'Installed the Actual CLI in ~/.local/bin. It keeps itself up to date.'
