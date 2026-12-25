@@ -64,13 +64,20 @@ const asksOnly = (reason: string) => reason.startsWith('Nothing for you to do:')
 const quote = (path: string) => `'${path.replace(/'/g, `'\\''`)}'`
 const overrideCommand = (repo: string, session: string) => `cd ${quote(repo)} && actual check-override --session ${session}`
 
+function withBriefs(text: string, briefs: string[]): string {
+	if (!briefs.length) return text
+	const rules = `<actual-rules note="Architecture rules committed in .actual/rules/ that govern this file. Follow them; the turn's diff is checked against them when it ends.">\n${briefs.join('\n\n')}\n</actual-rules>`
+	return text ? `${text}\n\n${rules}` : rules
+}
+
 export default function (amp: PluginAPI) {
 	const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd()
 	const repoOf = new Map<string, string | null>()
 	const started = new Set<string>()
 	const followUps = new Map<string, number>()
-	// An edit's brief, from its tool.call to its tool.result.
-	const editBriefs = new Map<string, string>()
+	// Several threads can have edits in flight at once.
+	const editKey = (thread: string, toolUseID: string) => JSON.stringify([thread, toolUseID])
+	const editBriefs = new Map<string, string[]>()
 
 	// The answer of `actual hook <kind>` run in repo, or a not-checked one saying why there is none.
 	async function hook(kind: string, repo: string, input: Record<string, unknown>): Promise<Answer> {
@@ -147,10 +154,10 @@ export default function (amp: PluginAPI) {
 		// The follow-up continues the turn it answers, as a Stop block does in
 		// Claude Code: a turn_start here would open a new turn, and the CLI
 		// would no longer accept the answer the follow-up asks for.
-		if (event.message.startsWith(FOLLOW_UP)) return
+		if (event.message.startsWith(FOLLOW_UP)) return {}
 		followUps.delete(thread)
 		const repo = await governed(root)
-		if (!repo) return
+		if (!repo) return {}
 		const first = !started.has(thread)
 		started.add(thread)
 		const said: string[] = []
@@ -177,7 +184,7 @@ export default function (amp: PluginAPI) {
 			said.push(
 				`Actual governance is not running in this repository: until the actual CLI works again, edits are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: ${reason}`,
 			)
-		return said.length ? { message: { content: said.join('\n\n') } } : undefined
+		return said.length ? { message: { content: said.join('\n\n') } } : {}
 	})
 
 	amp.on('tool.call', async (event) => {
@@ -193,26 +200,34 @@ export default function (amp: PluginAPI) {
 			const a = await hook('before_tool', repo, { session_id: session(event.thread.id), tool_kind: 'edit', files })
 			if (a.decision === 'deny' || unchecked(a)) {
 				const why = a.checked ? a.reason : `Actual governance is not running in this repository. Tell the user: ${a.reason} Do not change files in other ways, such as with shell commands, until it works.`
-				return { action: 'reject-and-continue', message: why ?? 'Actual refused this edit.' }
+				// The patch won't run. Return any earlier checkout's brief here.
+				return { action: 'reject-and-continue', message: withBriefs(why ?? 'Actual refused this edit.', briefs) }
 			}
 			if (a.context) briefs.push(a.context.trim())
 		}
-		if (briefs.length) editBriefs.set(event.toolUseID, briefs.join('\n\n'))
+		if (briefs.length) editBriefs.set(editKey(event.thread.id, event.toolUseID), briefs)
 		return { action: 'allow' }
 	})
 
 	amp.on('tool.result', async (event) => {
-		if (event.status !== 'done') return void editBriefs.delete(event.toolUseID)
+		// The CLI records each decision when it writes the brief. A retry
+		// won't get it again, even if this edit failed or was cancelled.
+		const key = editKey(event.thread.id, event.toolUseID)
+		const briefs = editBriefs.get(key) ?? []
+		editBriefs.delete(key)
+		if (event.status !== 'done') {
+			if (!briefs.length) return
+			return { status: event.status, error: withBriefs(event.error ?? '', briefs), output: event.output }
+		}
 		const out = event.output as any
 		// A shell or edit result carries its text in output, Read's the file
 		// in content, and apply_patch's its summary.
 		const field = ['output', 'content', 'summary'].find((key) => typeof out?.[key] === 'string') ?? null
 		const text = typeof out === 'string' ? out : field ? out[field] : null
-		if (text === null) return
-		const briefs: string[] = []
-		const edit = editBriefs.get(event.toolUseID)
-		editBriefs.delete(event.toolUseID)
-		if (edit) briefs.push(edit)
+		if (text === null) {
+			if (out === undefined && briefs.length) return { status: 'done', output: withBriefs('', briefs) }
+			return
+		}
 		const files = event.tool === 'Read' && typeof event.input.path === 'string' ? [abs(event.input.path)] : []
 		for (const file of files) {
 			const repo = await governed(file)
@@ -232,7 +247,7 @@ export default function (amp: PluginAPI) {
 			}
 		}
 		if (!briefs.length) return
-		const appended = `${text}\n\n<actual-rules note="Architecture rules committed in .actual/rules/ that govern this file. Follow them; the turn's diff is checked against them when it ends.">\n${briefs.join('\n\n')}\n</actual-rules>`
+		const appended = withBriefs(text, briefs)
 		return { status: 'done', output: typeof out === 'string' ? appended : { ...out, [field!]: appended } }
 	})
 
