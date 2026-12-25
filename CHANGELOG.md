@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Amp picks up rules you add or remove without a restart and uses the folder you set in `ACTUAL_RULES_DIR`. With the CLI installed, the first prompt can generate missing rules from accepted decisions in the workspace checkout. Thanks to @myousefi2016 (#249, #254). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
 - Amp now checks commits in each checkout your agent edits or uses as a shell working directory, even if the workspace itself is outside Git. If Actual can’t record the starting revision, Amp refuses edits there and leaves shell commands available for repairs. Thanks to @myousefi2016 (#251). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
+- When an Amp edit fails or is cancelled, its result still includes the rules that apply to the files. If one checkout refuses a patch, the refusal includes the rules already returned for other checkouts. See [Rule briefing](https://docs.actual.ai/guides/rule-briefs)
 
 ### Changed
 - In the `actual` skill, the `actual impl-check` row now notes that piped stdin is read until it closes (and an empty pipe counts as nothing to check even on a dirty tree), so callers in piped shells should add `< /dev/null`. Thanks @georgeu2000. See [impl-check](https://docs.actual.ai/cli/impl-check).
