@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Fixed
+- When an Amp turn fails or you cancel it, Actual checks the changes it left behind, including commits that the next prompt would miss. You see any conflicts or a warning if the check couldn't run. The turn stays stopped. See [Plan and change checks](https://docs.actual.ai/concepts/plan-and-change-checks)
 - Amp picks up rules you add or remove without a restart and uses the folder you set in `ACTUAL_RULES_DIR`. With the CLI installed, the first prompt can generate missing rules from accepted decisions in the workspace checkout. Thanks to @myousefi2016 (#249, #254). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
 - Amp now checks commits in each checkout your agent edits or uses as a shell working directory, even if the workspace itself is outside Git. If Actual can’t record the starting revision, Amp refuses edits there and leaves shell commands available for repairs. Thanks to @myousefi2016 (#251). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
 - Amp now shows your agent the applicable rules alongside a successful `edit_file` diff or an edit error. When Amp reports a cancellation, the plugin includes the rules in that result too. If one repository refuses a patch, the refusal includes rules already collected from the others. Thanks @myousefi2016 for [#261](https://github.com/actual-software/actual-plugin/pull/261). See [Amp](https://docs.actual.ai/install-plugin#amp)

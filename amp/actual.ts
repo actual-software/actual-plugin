@@ -15,7 +15,7 @@
 //                      turn_start     records where the turn starts
 //   tool.call (edit)   before_tool    for each file an edit, a patch or sed -i writes: a deny rejects the call; its brief is appended to the result
 //   tool.result (Read) after_tool     the rules governing the file read are appended to its result
-//   agent.end          turn_end       a deny sends the agent back with the reason
+//   agent.end          turn_end       a deny sends the agent back only on a completed turn
 //
 // Amp fires agent.end once the turn is over, so a deny is a steered follow-up
 // message, not a block inside the turn. Each repository the thread
@@ -383,7 +383,9 @@ export default function (amp: PluginAPI) {
 		const thread = event.thread.id
 		const turn = turns.get(thread)
 		turns.delete(thread)
-		if (event.status !== 'done') return
+		// A tool may already have committed changes. The next turn_start
+		// replaces the base, so even an interrupted turn needs its check.
+		const interrupted = event.status !== 'done'
 		// The workspace's repository, whose turns agent.start opened, and every
 		// repository the turn wrote to or ran a command in. The workspace's is
 		// checked even after a turn with no tool calls: changes made outside the
@@ -412,12 +414,22 @@ export default function (amp: PluginAPI) {
 		for (const repo of repos) {
 			const id = await session(thread, repo)
 			const a = await hook('turn_end', repo, { session_id: id })
-			if (a.decision === 'deny' && a.reason) {
-				denials.push(`${repo}:\n${ampOverride(a.reason)}`)
-				if (!asksOnly(a.reason)) overrides.push(overrideCommand(repo, id))
-			}
-			if (unchecked(a)) await ctx.ui.notify(`Actual didn't check this turn's changes in ${repo}: ${a.reason}`)
+			if (unchecked(a)) await ctx.ui.notify(`Actual didn't check this turn's changes in ${repo}: ${a.notice ?? a.reason}`)
 			else if (a.checked && a.notice && !a.notice.startsWith('impl-check found no diff')) await ctx.ui.notify(a.notice)
+			if (a.decision !== 'deny' || !a.reason) continue
+			if (interrupted) {
+				// Leave the turn stopped. Only the person can act on a conflict.
+				if (!a.checked || asksOnly(a.reason)) continue
+				// The CLI's hook_deny_reason_for puts instructions and any ADR
+				// question after the conflict details. Keep those out of the notice.
+				const end = a.reason.lastIndexOf('\n\nFor the agent: ')
+				const details = end < 0 ? 'Actual found a conflict with your ADRs.' : a.reason.slice(0, end)
+				const outcome = event.status === 'cancelled' ? 'was cancelled' : 'ended with an error'
+				await ctx.ui.notify(`This turn ${outcome}. Actual checked the changes in ${repo}:\n${details}\n\nTo review the blocking rules, run this in a separate terminal window:\n\`${overrideCommand(repo, id)}\``)
+				continue
+			}
+			denials.push(`${repo}:\n${ampOverride(a.reason)}`)
+			if (!asksOnly(a.reason)) overrides.push(overrideCommand(repo, id))
 		}
 		if (!denials.length) return
 		// Each command on its own line, so it copies whole.

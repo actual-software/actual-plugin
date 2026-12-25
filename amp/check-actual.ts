@@ -71,7 +71,7 @@ const ctx = {
 const start = (id: string) => handlers['agent.start']({ thread: { id }, message: 'hi' }, ctx)
 const edit = (id: string, input: Record<string, unknown>, tool = 'create_file') =>
 	handlers['tool.call']({ tool, input, toolUseID: `t${++thread}`, thread: { id } }, ctx)
-const end = (id: string) => handlers['agent.end']({ thread: { id }, status: 'done', messages: [] }, ctx)
+const end = (id: string, status: 'done' | 'error' | 'cancelled' = 'done') => handlers['agent.end']({ thread: { id }, status, messages: [] }, ctx)
 
 // A branch switch can add or remove the first decision without reloading the plugin.
 process.env.PATH = withCli
@@ -359,6 +359,46 @@ appended.length = 0
 await end('T-ask')
 assert.equal(appended.length, 1)
 assert.equal(notices.length, 0)
+
+// A failed or cancelled turn may already have committed its changes. Check
+// before the next prompt replaces the base, without starting another turn.
+for (const status of ['error', 'cancelled'] as const) {
+	const id = `T-${status}`
+	const interrupt = async (answer: object) => {
+		stub({ turn_end: answer })
+		notices.length = appended.length = 0
+		writeFileSync(join(work, 'calls'), '')
+		await start(id)
+		assert.equal(await end(id, status), undefined)
+		const hooks = readFileSync(join(work, 'calls'), 'utf8').split('\n').filter((line) => line.startsWith('hook turn_'))
+		assert.deepEqual(hooks, ['hook turn_start', 'hook turn_end'], status)
+		assert.equal(appended.length, 0)
+		return [...notices]
+	}
+
+	const question = 'Which of these ADRs did you use this turn?'
+	const reason = `R-1 is broken in orders.ts:1.\n\nFor the agent: Revise the change.\n\n${question}`
+	const report = await interrupt({ decision: 'deny', checked: true, reason })
+	assert.equal(report.length, 1)
+	assert.match(report[0], status === 'cancelled' ? /^This turn was cancelled\./ : /^This turn ended with an error\./)
+	assert.ok(report[0].includes(`${repo}:\nR-1 is broken in orders.ts:1.`))
+	assert.ok(report[0].includes(`cd '${repo}' && actual check-override --session amp-${id}`))
+	assert.doesNotMatch(report[0], /For the agent|Which of these|sent your agent back/)
+
+	const unknown = await interrupt({ decision: 'deny', checked: true, reason: 'Unrecognized instructions.' })
+	assert.equal(unknown.length, 1)
+	assert.match(unknown[0], /conflict.*check-override/s)
+	assert.doesNotMatch(unknown[0], /Unrecognized instructions/)
+
+	assert.deepEqual(await interrupt({ decision: 'deny', checked: true, reason: question }), [])
+	assert.deepEqual(await interrupt({ decision: 'deny', checked: true, reason: `Nothing for you to do: this turn follows your ADRs. ${question}` }), [])
+	assert.deepEqual(await interrupt({ decision: 'continue', checked: true, notice: 'impl-check found no diff' }), [])
+	assert.deepEqual(await interrupt({ decision: 'continue', checked: true, notice: 'Check passed.' }), ['Check passed.'])
+	assert.deepEqual(await interrupt(off), [])
+	const warning = [`Actual didn't check this turn's changes in ${repo}: Runner unavailable.`]
+	assert.deepEqual(await interrupt({ decision: 'continue', checked: false, reason: 'Runner unavailable.' }), warning)
+	assert.deepEqual(await interrupt({ decision: 'deny', checked: false, reason: question, notice: 'Runner unavailable.' }), warning)
+}
 
 // A CLI that doesn't run at all needs reinstalling, not a bug report.
 writeFileSync(join(bin, 'actual'), '#!/usr/bin/env bash\nexit 1\n')
