@@ -377,18 +377,32 @@ for (const status of ['error', 'cancelled'] as const) {
 	}
 
 	const question = 'Which of these ADRs did you use this turn?'
-	const reason = `R-1 is broken in orders.ts:1.\n\nFor the agent: Revise the change.\n\n${question}`
+	const command = status === 'error' ? '--diff-file /saved.diff --max-rules 90' : '--max-rules 90'
+	const reason = `R-1 is broken in orders.ts:1.\nChecked 40 of 90 rules that apply to this diff. To check all 90, run \`actual impl-check ${command}\`.\nChecked with claude-cli (model).\n\nFor the agent: Revise the change.\n\n${question}`
 	const report = await interrupt({ decision: 'deny', checked: true, reason })
 	assert.equal(report.length, 1)
 	assert.match(report[0], status === 'cancelled' ? /^This turn was cancelled\./ : /^This turn ended with an error\./)
 	assert.ok(report[0].includes(`${repo}:\nR-1 is broken in orders.ts:1.`))
 	assert.ok(report[0].includes(`cd '${repo}' && actual check-override --session amp-${id}`))
 	assert.doesNotMatch(report[0], /For the agent|Which of these|sent your agent back/)
+	assert.deepEqual(await start(`${id}-other`), {})
+	const previous = (await start(id)).message.content
+	assert.match(previous, /R-1 is broken in orders.ts:1/)
+	assert.match(previous, /Checked 40 of 90 rules/)
+	assert.doesNotMatch(previous, /For the agent|Which of these|check-override|amp-T-|To check all|impl-check|saved.diff/)
+	stub({})
+	await end(id)
+	assert.deepEqual(await start(id), {})
+	await end(id)
 
 	const unknown = await interrupt({ decision: 'deny', checked: true, reason: 'Unrecognized instructions.' })
 	assert.equal(unknown.length, 1)
 	assert.match(unknown[0], /conflict.*check-override/s)
 	assert.doesNotMatch(unknown[0], /Unrecognized instructions/)
+	process.env.ACTUAL_HOOKS = 'off'
+	assert.deepEqual(await start(id), {})
+	await end(id)
+	delete process.env.ACTUAL_HOOKS
 
 	assert.deepEqual(await interrupt({ decision: 'deny', checked: true, reason: question }), [])
 	assert.deepEqual(await interrupt({ decision: 'deny', checked: true, reason: `Nothing for you to do: this turn follows your ADRs. ${question}` }), [])
@@ -398,7 +412,62 @@ for (const status of ['error', 'cancelled'] as const) {
 	const warning = [`Actual didn't check this turn's changes in ${repo}: Runner unavailable.`]
 	assert.deepEqual(await interrupt({ decision: 'continue', checked: false, reason: 'Runner unavailable.' }), warning)
 	assert.deepEqual(await interrupt({ decision: 'deny', checked: false, reason: question, notice: 'Runner unavailable.' }), warning)
+	assert.deepEqual(await start(id), {})
 }
+
+// A new prompt must not move the base while the previous check is reading it.
+const checking = Promise.withResolvers<void>()
+const release = Promise.withResolvers<void>()
+const shellRunner = amp.$
+amp.$ = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+	if (values.includes('turn_end')) {
+		checking.resolve()
+		await release.promise
+	}
+	return shellRunner(strings, ...values)
+}
+stub({ turn_end: { decision: 'deny', checked: true, reason: 'Late conflict.\n\nFor the agent: revise.' } })
+await start('T-wait')
+writeFileSync(calls, '')
+const pendingEnd = end('T-wait', 'cancelled')
+await checking.promise
+const nextPrompt = start('T-wait')
+await start('T-independent')
+assert.deepEqual(hookCalls(), ['hook session_start', 'hook turn_start'])
+release.resolve()
+await pendingEnd
+assert.match((await nextPrompt).message.content, /Late conflict/)
+assert.deepEqual(hookCalls().slice(2), ['hook turn_end', 'hook turn_start'])
+amp.$ = shellRunner
+
+// A completed denial waiting for its follow-up is not a missing end.
+await end('T-wait')
+writeFileSync(calls, '')
+assert.deepEqual(await start('T-wait'), {})
+assert.deepEqual(hookCalls(), ['hook turn_start'])
+
+// A continuation can itself stop without an end event.
+await end('T-wait')
+const waiting = { id: 'T-wait' }
+writeFileSync(calls, '')
+await handlers['agent.start']({ thread: waiting, id: 'revision', message: appended.at(-1) }, ctx)
+assert.match((await start('T-wait')).message.content, /Late conflict/)
+await handlers['agent.end']({ thread: waiting, id: 'revision', status: 'done', messages: [] }, ctx)
+assert.deepEqual(hookCalls(), ['hook turn_end', 'hook turn_start'])
+
+// A rejected check must not block every later prompt in this thread.
+amp.$ = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+	if (values.includes('turn_end')) throw new Error('executor unavailable')
+	return shellRunner(strings, ...values)
+}
+notices.length = 0
+await end('T-wait', 'error')
+assert.ok(notices.some(message => message.includes("didn't check")))
+amp.$ = shellRunner
+assert.deepEqual(await start('T-wait'), {})
+stub({})
+await end('T-wait')
+assert.deepEqual(await start('T-wait'), {})
 
 // A CLI that doesn't run at all needs reinstalling, not a bug report.
 writeFileSync(join(bin, 'actual'), '#!/usr/bin/env bash\nexit 1\n')
@@ -450,8 +519,13 @@ fi
 printf '{"decision":"continue","checked":true}'
 `)
 process.env.PATH = withCli
+let failingRepo: string | undefined
 const loadPeers = async () => (await import('./actual.ts')).default({
 	...amp,
+	$: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+		if (failingRepo && values.includes(failingRepo) && values.includes('turn_end')) throw new Error('executor unavailable')
+		return shellRunner(strings, ...values)
+	},
 	system: { ...amp.system, workspaceRoot: pathToFileURL(work).href },
 	helpers: {
 		...amp.helpers,
@@ -510,6 +584,31 @@ const marks = entries().filter(([kind]) => kind === 'turn_start')
 assert.deepEqual(marks.map(([, head]) => head), Array(2).fill(git(payments, 'rev-parse', 'HEAD')))
 assert.equal(marks[0][2].session_id, sessions[1])
 assert.notEqual(marks[1][2].session_id, sessions[1])
+
+// Amp omitted agent.end after a commit outside the workspace's Git root.
+writeFileSync(files[1], 'export const value = 2\n')
+git(payments, 'commit', '-qam', 'interrupted')
+writeFileSync(join(work, 'deny'), '')
+writeFileSync(log, '')
+notices.length = 0
+const revisions = appended.length
+const recovered = await start('T-both')
+assert.ok(recovered.message.content.includes(payments))
+assert.equal(notices.length, 1)
+assert.equal(appended.length, revisions)
+await edit('T-both', shell.input, shell.tool)
+assert.deepEqual(entries().map(([kind, head, e]) => [kind, head, e.session_id]),
+	['turn_end', 'turn_start'].map(kind => [kind, heads()[1], sessions[1]]))
+
+// One checkout's failed check must not hide the other checkout's conflict.
+await start('T-partial')
+await edit('T-partial', patch.input, patch.tool)
+writeFileSync(join(work, 'deny'), '')
+notices.length = 0
+failingRepo = peers[0]
+assert.ok((await start('T-partial')).message.content.includes(payments))
+failingRepo = undefined
+assert.ok(notices.some(message => message.includes("didn't check") && message.includes(peers[0])))
 
 // Reloading the adapter during a revision must not invalidate a person's override.
 await loadPeers()
