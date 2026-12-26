@@ -349,9 +349,8 @@ export default function (amp: PluginAPI) {
 			return { status: event.status, error: withBriefs(event.error ?? '', briefs), output: event.output }
 		}
 		const out = event.output as any
-		// A shell or edit result carries its text in output, Read's the file
-		// in content, and apply_patch's its summary.
-		const field = ['output', 'content', 'summary'].find((key) => typeof out?.[key] === 'string') ?? null
+		// Shell, Read, apply_patch and edit_file each use a different text field.
+		const field = ['output', 'content', 'summary', 'diff'].find((key) => typeof out?.[key] === 'string') ?? null
 		const text = typeof out === 'string' ? out : field ? out[field] : null
 		if (text === null) {
 			if (out === undefined && briefs.length) return { status: 'done', output: withBriefs('', briefs) }

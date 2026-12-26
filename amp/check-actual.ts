@@ -261,6 +261,16 @@ assert.deepEqual(result.output.files, ['b.ts'])
 const patchCall = (thread: string, toolUseID: string, files = [join(repo, 'b.ts')]) =>
 	({ tool: 'apply_patch', thread: { id: thread }, toolUseID, input: { files } })
 const ruleBlock = result.output.summary.slice('Updated b.ts\n\n'.length)
+
+// edit_file returns a diff and the range it changed, without a summary.
+const single = { tool: 'edit_file', thread: { id: 'T-edit' }, toolUseID: 'single', input: { path: join(repo, 'b.ts') } }
+const changed = { diff: '```diff\n-old\n+new\n```', lineRange: [3, 5] }
+await start(single.thread.id)
+assert.equal((await handlers['tool.call'](single)).action, 'allow')
+assert.deepEqual(await handlers['tool.result']({ ...single, status: 'done', output: changed }), {
+	status: 'done', output: { diff: changed.diff + '\n\n' + ruleBlock, lineRange: [3, 5] },
+})
+
 for (const status of ['error', 'cancelled'] as const) {
 	const call = patchCall('T-patch', status)
 	const output = { files: [], code: 1 }
@@ -276,6 +286,8 @@ for (const status of ['error', 'cancelled'] as const) {
 // A tool ID belongs to its thread. Finish two calls in reverse order.
 const first = patchCall('T-first', 'same')
 const second = patchCall('T-second', 'same')
+await start(first.thread.id)
+await start(second.thread.id)
 assert.equal((await handlers['tool.call'](first)).action, 'allow')
 stub({ before_tool: { decision: 'continue', checked: true, context: 'Rule R-2.' } })
 assert.equal((await handlers['tool.call'](second)).action, 'allow')
@@ -288,6 +300,7 @@ assert.deepEqual(finished, { status: 'done', output: 'Saved\n\n' + ruleBlock })
 
 // A successful edit can also have no output to append to.
 const empty = patchCall('T-empty', 'empty')
+await start(empty.thread.id)
 assert.equal((await handlers['tool.call'](empty)).action, 'allow')
 assert.deepEqual(await handlers['tool.result']({ ...empty, status: 'done' }), { status: 'done', output: stopped.error })
 
@@ -302,13 +315,16 @@ for (const refusal of [
 ]) {
 	writeFileSync(join(bin, 'actual'), `#!/usr/bin/env bash
 cat >/dev/null
-if [ -f .actual/rules/other.md ]; then
+if [ "$2" != before_tool ]; then
+  echo '{"decision":"continue","checked":true}'
+elif [ -f .actual/rules/other.md ]; then
   echo '${JSON.stringify(refusal)}'
 else
   echo '{"decision":"continue","checked":true,"context":"Rule R-1 governs b.ts."}'
 fi
 `)
 	const call = patchCall('T-both', refusal.decision, [join(repo, 'b.ts'), join(other, 'c.ts')])
+	await start(call.thread.id)
 	const rejected = await handlers['tool.call'](call)
 	assert.equal(rejected.action, 'reject-and-continue')
 	assert.ok(rejected.message.includes(refusal.reason))
