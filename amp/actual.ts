@@ -25,7 +25,7 @@
 // is never a pass: in a repository with rules, edits are rejected with what
 // to fix, and a turn that wasn't checked says so. One with `off: true` was
 // switched off by the person, so it says nothing.
-import type { PluginAPI } from '@ampcode/plugin'
+import type { AgentEndEvent, PluginAPI, PluginEventContext } from '@ampcode/plugin'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -109,7 +109,14 @@ export default function (amp: PluginAPI) {
 	// Threads told once that their decisions couldn't be refreshed.
 	const unrefreshed = new Set<string>()
 	// Parallel tools in a thread must wait for the same starting revision.
-	type Turn = { openings: Map<string, Promise<Answer>>; told: Set<string>; delivered: Set<Answer> }
+	type Turn = {
+		id: AgentEndEvent['id']
+		openings: Map<string, Promise<Answer>>
+		told: Set<string>
+		delivered: Set<Answer>
+		ending?: Promise<void>
+		conflicts: string[]
+	}
 	const turns = new Map<string, Turn>()
 	// Several threads can have edits in flight at once.
 	const editKey = (thread: string, toolUseID: string) => JSON.stringify([thread, toolUseID])
@@ -217,27 +224,43 @@ export default function (amp: PluginAPI) {
 
 	amp.on('agent.start', async (event, ctx) => {
 		const thread = event.thread.id
+		const previous = turns.get(thread)
 		// The follow-up continues the turn it answers, as a Stop block does in
 		// Claude Code: a turn_start here would open a new turn, and the CLI
 		// would no longer accept the answer the follow-up asks for.
-		if (event.message.startsWith(FOLLOW_UP)) {
-			if (!turns.has(thread)) {
+		if (event.message.startsWith(FOLLOW_UP) && (!previous || followUps.has(thread))) {
+			if (!previous) {
 				// After a reload we can't tell which checkouts already have a base.
 				// Starting again would drop commits made before the follow-up.
 				return { message: { content: 'Actual lost track of this turn after a reload. Ask the user for a new prompt before making edits or commits.' } }
 			}
+			previous.id = event.id
+			previous.ending = undefined
 			return {}
 		}
+		const said: string[] = []
+		// Amp can cancel without agent.end. Finish the old check before the CLI
+		// replaces its starting revision, even in a workspace outside Git.
+		if (previous) {
+			previous.ending ??= finish(thread, previous, ctx)
+			try {
+				await previous.ending
+			} catch {
+				said.push('Actual could not finish checking the previous turn. Tell the user that its commits may have gone unchecked.')
+			}
+			if (previous.conflicts.length && process.env.ACTUAL_HOOKS !== 'off' && process.env.ACTUAL_PLAN_GATE !== 'off')
+				said.push(`Actual reported these conflicts on the previous interrupted turn. They may have changed since then:\n\n${previous.conflicts.join('\n\n')}`)
+		}
 		followUps.delete(thread)
+		const context = () => said.length ? { message: { content: said.join('\n\n') } } : {}
 		const repo = await checkout(root)
-		turns.set(thread, { openings: new Map(), told: new Set(), delivered: new Set() })
-		if (!repo) return {}
+		turns.set(thread, { id: event.id, openings: new Map(), told: new Set(), delivered: new Set(), conflicts: [] })
+		if (!repo) return context()
 		const rules = rulesDir(repo)
 		const active = hasRules(rules)
-		if (!active && !canRefresh(rules)) return {}
+		if (!active && !canRefresh(rules)) return context()
 		const first = !started.has(thread)
 		started.add(thread)
-		const said: string[] = []
 		let start = first ? await hook('session_start', repo, { session_id: await session(thread, repo), source: 'startup' }) : null
 		// Documents alone do not establish that a repository uses Actual.
 		// Only install a missing CLI automatically where there are rule files.
@@ -274,7 +297,7 @@ export default function (amp: PluginAPI) {
 				`Actual governance is not running in this repository: until the actual CLI works again, edits are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: ${reason}`,
 			)
 		}
-		return said.length ? { message: { content: said.join('\n\n') } } : {}
+		return context()
 	})
 
 	amp.on('tool.call', async (event, ctx) => {
@@ -382,19 +405,24 @@ export default function (amp: PluginAPI) {
 	amp.on('agent.end', async (event, ctx) => {
 		const thread = event.thread.id
 		const turn = turns.get(thread)
-		turns.delete(thread)
-		// A tool may already have committed changes. The next turn_start
-		// replaces the base, so even an interrupted turn needs its check.
-		const interrupted = event.status !== 'done'
+		if (!turn) return finish(thread, turn, ctx, event)
+		if (turn.id !== event.id) return
+		turn.ending ??= finish(thread, turn, ctx, event)
+		await turn.ending
+		if (turns.get(thread) === turn && !turn.conflicts.length && !followUps.has(thread)) turns.delete(thread)
+	})
+
+	async function finish(thread: string, turn: Turn | undefined, ctx: PluginEventContext<'agent.end'>, event?: AgentEndEvent) {
+		const interrupted = event?.status !== 'done'
 		// The workspace's repository, whose turns agent.start opened, and every
 		// repository the turn wrote to or ran a command in. The workspace's is
 		// checked even after a turn with no tool calls: changes made outside the
 		// agent, such as in a terminal, are still the turn's to answer for.
 		const repoOf = new Map<string, string | null>()
 		const repos = new Set<string>()
-		const home = await governed(root, repoOf)
+		const home = event && await governed(root, repoOf)
 		if (home) repos.add(home)
-		for (const c of amp.helpers.toolCallsInMessages(event.messages) as any[]) {
+		for (const c of amp.helpers.toolCallsInMessages(event?.messages ?? []) as any[]) {
 			const call = c.call ?? c
 			const paths = (amp.helpers.filesModifiedByToolCall(call) ?? []).map((u) => amp.helpers.filePathFromURI(u))
 			const shell = amp.helpers.shellCommandFromToolCall(call)
@@ -413,7 +441,9 @@ export default function (amp: PluginAPI) {
 		const overrides: string[] = []
 		for (const repo of repos) {
 			const id = await session(thread, repo)
-			const a = await hook('turn_end', repo, { session_id: id })
+			const a = await hook('turn_end', repo, { session_id: id }).catch((): Answer => ({
+				decision: 'continue', checked: false, reason: 'Amp could not run the check.',
+			}))
 			if (unchecked(a)) await ctx.ui.notify(`Actual didn't check this turn's changes in ${repo}: ${a.notice ?? a.reason}`)
 			else if (a.checked && a.notice && !a.notice.startsWith('impl-check found no diff')) await ctx.ui.notify(a.notice)
 			if (a.decision !== 'deny' || !a.reason) continue
@@ -424,27 +454,32 @@ export default function (amp: PluginAPI) {
 				// question after the conflict details. Keep those out of the notice.
 				const end = a.reason.lastIndexOf('\n\nFor the agent: ')
 				const details = end < 0 ? 'Actual found a conflict with your ADRs.' : a.reason.slice(0, end)
-				const outcome = event.status === 'cancelled' ? 'was cancelled' : 'ended with an error'
-				await ctx.ui.notify(`This turn ${outcome}. Actual checked the changes in ${repo}:\n${details}\n\nTo review the blocking rules, run this in a separate terminal window:\n\`${overrideCommand(repo, id)}\``)
+				// The partial-check command can name a saved diff that turn_start discards.
+				const history = details.replace(/(\nChecked \d+ of \d+ rules that apply to this diff\.) To check [\s\S]*$/, '$1')
+				turn?.conflicts.push(`${repo}:\n${history}`)
+				const outcome = !event ? 'The previous turn stopped early' : event.status === 'cancelled' ? 'This turn was cancelled' : 'This turn ended with an error'
+				await ctx.ui.notify(`${outcome}. Actual checked the changes in ${repo}:\n${details}\n\nTo review the blocking rules, run this in a separate terminal window:\n\`${overrideCommand(repo, id)}\``)
 				continue
 			}
 			denials.push(`${repo}:\n${ampOverride(a.reason)}`)
 			if (!asksOnly(a.reason)) overrides.push(overrideCommand(repo, id))
 		}
-		if (!denials.length) return
+		if (!denials.length) {
+			followUps.delete(thread)
+			return
+		}
 		// Each command on its own line, so it copies whole.
 		const keep = `To keep what's still broken, run this in a separate terminal window:\n${overrides.map((c) => `\`${c}\``).join('\n')}`
-		const n = (followUps.get(event.thread.id) ?? 0) + 1
+		const n = (followUps.get(thread) ?? 0) + 1
 		if (n > MAX_FOLLOW_UPS) {
 			await ctx.ui.notify(`Actual stopped sending your agent back after ${MAX_FOLLOW_UPS} revisions. Ask your agent to fix what's still broken, or keep it.${overrides.length ? `\n${keep}` : ''}`)
 			return
 		}
 		if (overrides.length) await ctx.ui.notify(`Actual sent your agent back over conflicts with your ADRs. ${keep}`)
-		followUps.set(event.thread.id, n)
-		if (turn) turns.set(thread, turn)
+		followUps.set(thread, n)
 		// Steered, so the verdict isn't queued behind messages that arrived during the check.
 		await ctx.thread.appendUserMessage({ type: 'user-message', content: `${FOLLOW_UP}\n\n${denials.join('\n\n')}` }, { steer: true })
-	})
+	}
 }
 
 // hooks/install-cli.sh, copied here by amp/embed-installer.mjs (hooks/tests/run.sh checks the copy).
