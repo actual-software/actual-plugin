@@ -80,7 +80,7 @@ The plugin isn't in Codex's public plugin directory, which doesn't list plugins 
 
 #### Amp
 
-Copy [`amp/actual.ts`](amp/actual.ts) into `~/.config/amp/plugins/`, or into `.amp/plugins/` in one repository. It needs Actual CLI 0.26.0 or later, which it installs when it's missing. Amp then checks each turn's changes, briefs the rules on the files your agent reads and edits, and refuses edits when the CLI can't check them. Amp has no plan check. To keep a rule's conflict, run the `actual check-override` command Amp shows you, in a separate terminal.
+Copy [`amp/actual.ts`](amp/actual.ts) into `~/.config/amp/plugins/`, or into `.amp/plugins/` in one repository. Amp needs Actual CLI 0.26.0 or later. If the workspace checkout has rule files but the CLI is missing, Amp tries to install it on the thread's first prompt. Decision files alone don't trigger installation. Amp then checks each turn's changes, briefs the rules on the files your agent reads and edits, and refuses edits when the CLI can't check them. Amp has no plan check. To keep a rule's conflict, run the `actual check-override` command Amp shows you, in a separate terminal.
 
 #### Other agents
 

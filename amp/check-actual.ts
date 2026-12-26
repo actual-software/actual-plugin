@@ -5,7 +5,7 @@
 //   node amp/check-actual.ts
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -70,7 +70,7 @@ const ctx = {
 }
 const start = (id: string) => handlers['agent.start']({ thread: { id }, message: 'hi' }, ctx)
 const edit = (id: string, input: Record<string, unknown>, tool = 'create_file') =>
-	handlers['tool.call']({ tool, input, toolUseID: `t${++thread}`, thread: { id } })
+	handlers['tool.call']({ tool, input, toolUseID: `t${++thread}`, thread: { id } }, ctx)
 const end = (id: string) => handlers['agent.end']({ thread: { id }, status: 'done', messages: [] }, ctx)
 
 // A branch switch can add or remove the first decision without reloading the plugin.
@@ -188,6 +188,7 @@ assert.ok(pending?.message, 'Expected a notice when the CLI cannot refresh decis
 assert.match(pending.message.content, /refresh/)
 assert.doesNotMatch(pending.message.content, /edits are refused/)
 assert.equal((await edit('T-no-generator', { path: join(subproject, 'orders.ts') })).action, 'allow')
+assert.deepEqual(await start('T-no-generator'), {}, 'Said once, not on every prompt')
 process.env.PATH = withCli
 const firstPrompt = async (id: string, root: string) => {
 	writeFileSync(recorded, '')
@@ -196,6 +197,20 @@ const firstPrompt = async (id: string, root: string) => {
 	await end(id)
 	assert.deepEqual(hooks(), ['hook session_start', 'hook turn_start', 'hook before_tool', 'hook turn_end'])
 }
+// Documents that generate no rule leave the turn without a starting revision,
+// so rules that arrive during it still get one before the first edit.
+stub({ before_tool: { decision: 'deny', checked: true, reason: 'R-1' } })
+writeFileSync(recorded, '')
+await start('T-draft')
+mkdirSync(join(subproject, '.actual', 'rules'), { recursive: true })
+writeFileSync(join(subproject, '.actual', 'rules', 'a.md'), '# A')
+await edit('T-draft', { path: join(subproject, 'orders.ts') })
+assert.deepEqual(hooks(), ['hook session_start', 'hook turn_start', 'hook turn_start', 'hook before_tool'])
+rmSync(join(subproject, '.actual'), { recursive: true })
+stub(
+	{ before_tool: { decision: 'deny', checked: true, reason: 'R-1' } },
+	'dir=${ACTUAL_RULES_DIR:-.actual/rules}; mkdir -p "$dir" && touch "$dir/a.md"',
+)
 await firstPrompt('T-no-generator', subproject)
 delete process.env.ACTUAL_RULES_DIR
 renameSync(defaults, join(work, 'original'))
@@ -234,6 +249,7 @@ assert.equal(notices.length, 0)
 
 // A patch's brief arrives with its result, whose text is its summary.
 stub({ before_tool: { decision: 'continue', checked: true, context: 'Rule R-1 governs b.ts.' } })
+await start('T-patch')
 const patched = await handlers['tool.call']({ tool: 'apply_patch', input: { files: [join(repo, 'b.ts')] }, toolUseID: 'patch-1', thread: { id: 'T-patch' } })
 assert.equal(patched.action, 'allow')
 const result = await handlers['tool.result']({ tool: 'apply_patch', status: 'done', toolUseID: 'patch-1', input: {}, output: { summary: 'Updated b.ts', files: ['b.ts'] }, thread: { id: 'T-patch' } })
@@ -302,6 +318,11 @@ writeFileSync(log, '')
 writeFileSync(join(bin, 'actual'), `#!/usr/bin/env bash
 [ "$1" = hook ] || exit 0
 printf '["%s","%s",%s]\\n' "$2" "$(git rev-parse HEAD)" "$(cat)" >> "${log}"
+if [ "$2" = before_tool ] && [ -e "${work}/brief" ]; then
+	rm "${work}/brief"
+	printf '{"decision":"continue","checked":true,"context":"Use Postgres."}'
+	exit 0
+fi
 if [ "$2" = turn_end ] && [ "$PWD" = "${peers[1]}" ] && [ -e "${work}/deny" ]; then
 	rm "${work}/deny"
 	printf '{"decision":"deny","checked":true,"reason":"R-1 is broken."}'
@@ -310,7 +331,7 @@ fi
 printf '{"decision":"continue","checked":true}'
 `)
 process.env.PATH = withCli
-;(await import('./actual.ts')).default({
+const loadPeers = async () => (await import('./actual.ts')).default({
 	...amp,
 	system: { ...amp.system, workspaceRoot: pathToFileURL(work).href },
 	helpers: {
@@ -319,6 +340,7 @@ process.env.PATH = withCli
 		toolCallsInMessages: (messages: any[]) => messages,
 	},
 })
+await loadPeers()
 type Entry = [string, string, { cwd: string; session_id: string }]
 const entries = (): Entry[] => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
 const payments = peers[1]
@@ -369,5 +391,56 @@ const marks = entries().filter(([kind]) => kind === 'turn_start')
 assert.deepEqual(marks.map(([, head]) => head), Array(2).fill(git(payments, 'rev-parse', 'HEAD')))
 assert.equal(marks[0][2].session_id, sessions[1])
 assert.notEqual(marks[1][2].session_id, sessions[1])
+
+// Reloading the adapter during a revision must not invalidate a person's override.
+await loadPeers()
+writeFileSync(log, '')
+await finish('T-both')
+assert.deepEqual(entries().map(([, , e]) => e.session_id), sessions)
+
+// A reload loses the list of already-open checkouts. Don't replace a base
+// or let a follow-up commit in a new checkout without one.
+writeFileSync(join(work, 'brief'), '')
+await handlers['agent.start']({ thread: { id: 'T-both' }, message: appended[0] }, ctx)
+const lost = await edit('T-both', { path: files[0] })
+assert.equal(lost.action, 'reject-and-continue')
+assert.match(lost.message, /new prompt/)
+assert.match(lost.message, /Use Postgres/)
+assert.ok(!entries().some(([kind]) => kind === 'turn_start'))
+await start('T-both')
+assert.equal((await edit('T-both', { path: files[0] })).action, 'allow')
+
+// A working brief can't recover the base of a missed commit. Refuse the
+// whole patch, leave the shell available for repairs and retry after recovery.
+stub({})
+await start('T-repair')
+assert.equal((await edit('T-repair', { path: files[0] })).action, 'allow')
+stub({ turn_start: { decision: 'continue', checked: false, reason: 'Cannot read HEAD.' } })
+notices.length = 0
+for (let i = 0; i < 2; i++) assert.equal((await edit('T-repair', shell.input, shell.tool)).action, 'allow')
+assert.equal(notices.length, 1)
+assert.ok(notices[0].includes(payments))
+assert.match(notices[0], /unchecked.*fix/i)
+const refused = await edit('T-repair', patch.input, patch.tool)
+assert.equal(refused.action, 'reject-and-continue')
+assert.match(refused.message, /Cannot read HEAD/)
+assert.match(refused.message, /Tell the user.*retry.*shell/i)
+stub({ turn_start: { decision: 'continue', checked: true, context: 'Updated storage decisions.' } })
+const retry = { ...patch, thread: { id: 'T-repair' }, toolUseID: 'retry' }
+assert.equal((await handlers['tool.call'](retry, ctx)).action, 'allow')
+const repaired = await handlers['tool.result']({ ...retry, status: 'done', output: 'ok' })
+assert.match(repaired.output, /Updated storage decisions/)
+
+// The first checkout's news survives a refusal in the second checkout.
+await start('T-news')
+writeFileSync(join(bin, 'actual'), `#!/usr/bin/env bash
+if [ "$2" = turn_start ] && [ "$PWD" = "${payments}" ]; then exit 3; fi
+printf '{"decision":"continue","checked":true,"context":"Orders changed."}'
+`)
+const news = { ...patch, thread: { id: 'T-news' }, toolUseID: 'news' }
+assert.equal((await handlers['tool.call'](news, ctx)).action, 'reject-and-continue')
+stub({})
+assert.equal((await handlers['tool.call'](news, ctx)).action, 'allow')
+assert.match((await handlers['tool.result']({ ...news, status: 'done', output: 'ok' })).output, /Orders changed/)
 
 console.log('amp/actual.ts: all cases pass')

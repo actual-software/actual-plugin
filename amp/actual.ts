@@ -100,8 +100,10 @@ export default function (amp: PluginAPI) {
 	const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd()
 	const started = new Set<string>()
 	const followUps = new Map<string, number>()
+	// Threads told once that their decisions couldn't be refreshed.
+	const unrefreshed = new Set<string>()
 	// Parallel tools in a thread must wait for the same starting revision.
-	type Turn = { home: string | null; openings: Map<string, Promise<Answer>> }
+	type Turn = { openings: Map<string, Promise<Answer>>; told: Set<string>; delivered: Set<Answer> }
 	const turns = new Map<string, Turn>()
 	// An edit's brief, from its tool.call to its tool.result.
 	const editBriefs = new Map<string, string>()
@@ -182,8 +184,10 @@ export default function (amp: PluginAPI) {
 	}
 	// The CLI keeps one turn start per session, even across rules directories.
 	// Preserve the workspace session and give each other checkout a stable one.
-	function session(thread: string, repo: string, turn = turns.get(thread)): string {
-		if (!turn || repo === turn.home) return `amp-${thread}`
+	let homeTop: Promise<string> | undefined
+	async function session(thread: string, repo: string): Promise<string> {
+		homeTop ??= Promise.resolve(amp.$`git -C ${root} rev-parse --show-toplevel`).then((r) => r.stdout.trim())
+		if (repo === (await homeTop)) return `amp-${thread}`
 		return `amp-${thread}-${createHash('sha256').update(repo).digest('hex')}`
 	}
 	const abs = (p: string) => (isAbsolute(p) ? p : resolve(root, p))
@@ -192,7 +196,7 @@ export default function (amp: PluginAPI) {
 		const repos = turns.get(thread)?.openings
 		const pending = repos?.get(repo)
 		if (pending) return pending
-		const opening = hook('turn_start', repo, { session_id: session(thread, repo), prompt })
+		const opening = session(thread, repo).then((id) => hook('turn_start', repo, { session_id: id, prompt }))
 		repos?.set(repo, opening)
 		try {
 			const answer = await opening
@@ -209,10 +213,17 @@ export default function (amp: PluginAPI) {
 		// The follow-up continues the turn it answers, as a Stop block does in
 		// Claude Code: a turn_start here would open a new turn, and the CLI
 		// would no longer accept the answer the follow-up asks for.
-		if (event.message.startsWith(FOLLOW_UP)) return {}
+		if (event.message.startsWith(FOLLOW_UP)) {
+			if (!turns.has(thread)) {
+				// After a reload we can't tell which checkouts already have a base.
+				// Starting again would drop commits made before the follow-up.
+				return { message: { content: 'Actual lost track of this turn after a reload. Ask the user for a new prompt before making edits or commits.' } }
+			}
+			return {}
+		}
 		followUps.delete(thread)
 		const repo = await checkout(root)
-		turns.set(thread, { home: repo, openings: new Map() })
+		turns.set(thread, { openings: new Map(), told: new Set(), delivered: new Set() })
 		if (!repo) return {}
 		const rules = rulesDir(repo)
 		const active = hasRules(rules)
@@ -220,21 +231,27 @@ export default function (amp: PluginAPI) {
 		const first = !started.has(thread)
 		started.add(thread)
 		const said: string[] = []
-		let start = first ? await hook('session_start', repo, { session_id: session(thread, repo), source: 'startup' }) : null
+		let start = first ? await hook('session_start', repo, { session_id: await session(thread, repo), source: 'startup' }) : null
 		// Documents alone do not establish that a repository uses Actual.
 		// Only install a missing CLI automatically where there are rule files.
 		const installed = active && start?.missing ? await installCli() : null
 		if (!active && start?.missing) started.delete(thread)
 		if (installed) {
 			await ctx.ui.notify(installed.note)
-			if (installed.status === 0) start = await hook('session_start', repo, { session_id: session(thread, repo), source: 'startup' })
+			if (installed.status === 0) start = await hook('session_start', repo, { session_id: await session(thread, repo), source: 'startup' })
 		}
 		if (start?.context) said.push(start.context)
 		// The CLI brings itself up to date as a thread starts, as the plugin's
 		// session start does in Claude Code and Codex; nothing waits for it.
 		if (start && !start.missing && !start.off) void amp.$`bash -c ${'cd "$1" && actual update --auto --budget 20 </dev/null >/dev/null 2>&1'} actual ${repo}`
 		const turn = await begin(thread, repo, event.message)
-		if (turn.context) said.push(turn.context)
+		if (turn.context) {
+			said.push(turn.context)
+			turns.get(thread)?.delivered.add(turn)
+		}
+		// Without rules the CLI recorded no starting revision. Rules that arrive
+		// during the turn need one, so let the next tool ask again.
+		if (!hasRules(rules)) turns.get(thread)?.openings.delete(repo)
 		// Every turn, not only the first: the CLI can go missing mid-session,
 		// and the agent would otherwise write through the shell instead.
 		const failed = installed && installed.status !== 0 && unchecked(turn) ? installed.note : undefined
@@ -242,7 +259,9 @@ export default function (amp: PluginAPI) {
 		// A CLI just installed but refused, such as one too old, still says where it went.
 		const reason = failed ?? (refused && installed?.status === 0 ? `${installed.note} ${refused}` : refused)
 		if (reason && !hasRules(rules)) {
-			said.push(`Actual couldn't refresh this repository's decisions. No rule files are available to check edits. Tell the user: ${reason}`)
+			// Nothing is refused here, and docs/adr/ may be another tool's: once is enough.
+			if (!unrefreshed.has(thread)) said.push(`Actual couldn't refresh this repository's decisions. No rule files are available to check edits. Tell the user: ${reason}`)
+			unrefreshed.add(thread)
 		} else if (reason) {
 			said.push(
 				`Actual governance is not running in this repository: until the actual CLI works again, edits are refused and nothing is checked against the rules. Do not work around the refusals, such as by changing files with shell commands. Tell the user in your reply: ${reason}`,
@@ -263,28 +282,49 @@ export default function (amp: PluginAPI) {
 		// A tool may commit its own edits. Discover the same repositories as
 		// agent.end before it runs, including an explicit shell working directory.
 		const thread = event.thread.id
-		if (turns.has(thread)) {
+		const turn = turns.get(thread)
+		const briefs: string[] = []
+		const updates: Answer[] = []
+		if (turn) {
 			const targets = new Set(byRepo.keys())
 			const dir = amp.helpers.shellCommandFromToolCall(event)?.dir
-			const shellRepo = dir && (await governed(abs(dir)))
+			const shellRepo = dir && (await governed(abs(dir), repoOf))
 			if (shellRepo) targets.add(shellRepo)
 			for (const repo of targets) {
 				const mark = await begin(thread, repo)
-				if (mark.decision !== 'deny' && !unchecked(mark)) continue
+				if (mark.decision !== 'deny' && !unchecked(mark)) {
+					if (mark.context) updates.push(mark)
+					continue
+				}
 				const message = `Actual couldn't record the starting revision in ${repo}: ${mark.reason ?? 'No answer.'}`
-				if (byRepo.has(repo)) return { action: 'reject-and-continue', message }
+				if (byRepo.has(repo)) {
+					return { action: 'reject-and-continue', message: `${message} Actual refused the edit. Tell the user what went wrong and fix the problem before retrying. Don't make the edit through the shell.` }
+				}
 				// Keep the shell available to repair a missing or broken CLI.
-				await ctx.ui.notify(`${message} Commits from this command may be missing from the check.`)
+				if (turn.told.has(repo)) continue
+				turn.told.add(repo)
+				await ctx.ui.notify(`${message} Commits may go unchecked. You can use the shell to fix the problem, then retry.`)
 			}
 		}
-		const briefs: string[] = []
 		for (const [repo, files] of byRepo) {
-			const a = await hook('before_tool', repo, { session_id: session(event.thread.id, repo), tool_kind: 'edit', files })
+			const a = await hook('before_tool', repo, { session_id: await session(event.thread.id, repo), tool_kind: 'edit', files })
 			if (a.decision === 'deny' || unchecked(a)) {
 				const why = a.checked ? a.reason : `Actual governance is not running in this repository. Tell the user: ${a.reason} Do not change files in other ways, such as with shell commands, until it works.`
 				return { action: 'reject-and-continue', message: why ?? 'Actual refused this edit.' }
 			}
+			if (!turn && !a.off) {
+				// The CLI may only send this brief once per session.
+				const reason = 'Actual lost track of this turn. Ask the user for a new prompt before editing. Do not make the edit through the shell.'
+				return { action: 'reject-and-continue', message: a.context ? `${reason}\n\n${a.context}` : reason }
+			}
 			if (a.context) briefs.push(a.context.trim())
+		}
+		// A refused patch has no result to carry decision updates. Save them
+		// for the retry, even when the refusal came from another checkout.
+		for (const update of updates) {
+			if (!turn || turn.delivered.has(update)) continue
+			turn.delivered.add(update)
+			briefs.push(update.context!.trim())
 		}
 		if (briefs.length) editBriefs.set(event.toolUseID, briefs.join('\n\n'))
 		return { action: 'allow' }
@@ -306,7 +346,7 @@ export default function (amp: PluginAPI) {
 		for (const file of files) {
 			const repo = await governed(file)
 			if (!repo) continue
-			const a = await hook('after_tool', repo, { session_id: session(event.thread.id, repo), tool_kind: 'read', files: [file] })
+			const a = await hook('after_tool', repo, { session_id: await session(event.thread.id, repo), tool_kind: 'read', files: [file] })
 			if (a.context) briefs.push(a.context.trim())
 		}
 		// Amp's agents often read with a shell command (cat, head, sed -n); the
@@ -316,7 +356,7 @@ export default function (amp: PluginAPI) {
 			const dir = shell.dir ? abs(shell.dir) : root
 			const repo = await governed(dir)
 			if (repo) {
-				const a = await hook('after_tool', repo, { session_id: session(event.thread.id, repo), cwd: dir, tool_kind: 'shell', command: shell.command })
+				const a = await hook('after_tool', repo, { session_id: await session(event.thread.id, repo), cwd: dir, tool_kind: 'shell', command: shell.command })
 				if (a.context) briefs.push(a.context.trim())
 			}
 		}
@@ -356,7 +396,7 @@ export default function (amp: PluginAPI) {
 		const denials: string[] = []
 		const overrides: string[] = []
 		for (const repo of repos) {
-			const id = session(thread, repo, turn)
+			const id = await session(thread, repo)
 			const a = await hook('turn_end', repo, { session_id: id })
 			if (a.decision === 'deny' && a.reason) {
 				denials.push(`${repo}:\n${ampOverride(a.reason)}`)
