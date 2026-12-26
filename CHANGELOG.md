@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The adr-bootstrap and adr-draft skills no longer treat “take the recommended options” as permission to accept decisions. Signed in, decisions you chose to create without picking a status stay drafts. Thanks @benw5483 ([#94](https://github.com/actual-software/actual-plugin/pull/94)). See [Your picks](https://docs.actual.ai/plugin/skills/adr-bootstrap#your-picks)
+
 ### Changed
 - In the `actual` skill, the `actual impl-check` row now notes that piped stdin is read until it closes (and an empty pipe counts as nothing to check even on a dirty tree), so callers in piped shells should add `< /dev/null`. Thanks @georgeu2000. See [impl-check](https://docs.actual.ai/cli/impl-check).
 
