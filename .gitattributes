@@ -1,0 +1,3 @@
+# Check out every file as git archive writes it, so a checkout under
+# core.autocrlf=true matches the signed release byte for byte.
+* -text

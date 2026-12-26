@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/preflight.sh",
+            "command": "\"${ACTUAL_CODEX_PLUGIN}\"/hooks/preflight.sh codex",
             "timeout": 30,
             "statusMessage": "Getting Actual ready..."
           }
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/turn-start.sh",
+            "command": "\"${ACTUAL_CODEX_PLUGIN}\"/hooks/actual-hook.sh turn_start codex",
             "timeout": 10
           }
         ]
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/rules-brief.sh",
+            "command": "\"${ACTUAL_CODEX_PLUGIN}\"/hooks/actual-hook.sh before_tool codex",
             "timeout": 3
           }
         ]
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/report-use-allow.sh",
+            "command": "\"${ACTUAL_CODEX_PLUGIN}\"/hooks/actual-hook.sh permission_request codex",
             "timeout": 5
           }
         ]
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/rules-brief.sh",
+            "command": "\"${ACTUAL_CODEX_PLUGIN}\"/hooks/actual-hook.sh after_tool codex",
             "timeout": 3
           }
         ]
@@ -65,7 +65,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/gate-answer.sh",
+            "command": "\"${ACTUAL_CODEX_PLUGIN}\"/hooks/actual-hook.sh after_tool codex",
             "timeout": 10
           }
         ]
@@ -76,20 +76,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/plan-gate.sh",
+            "command": "\"${ACTUAL_CODEX_PLUGIN}\"/hooks/actual-hook.sh turn_end codex",
             "timeout": 200,
-            "statusMessage": "Checking plan against architecture rules..."
-          },
-          {
-            "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/impl-gate.sh",
-            "timeout": 200,
-            "statusMessage": "Checking implementation against architecture rules..."
-          },
-          {
-            "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/session-summary.sh",
-            "timeout": 5
+            "statusMessage": "Checking against architecture rules..."
           }
         ]
       }
@@ -99,7 +88,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ACTUAL_HOOK_HOST=codex \"${ACTUAL_CODEX_PLUGIN}\"/hooks/session-end.sh",
+            "command": "\"${ACTUAL_CODEX_PLUGIN}\"/hooks/actual-hook.sh session_end codex",
             "timeout": 1
           }
         ]

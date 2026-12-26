@@ -36,7 +36,7 @@ Documentation for the Actual.AI Plugin and the Actual CLI can be found at [docs.
 
 ### 1. Install the actual CLI
 
-The CLI runs the checks, and the plugin does nothing without it, so installing the plugin includes installing the CLI. The plugin needs version 0.20.0 or later.
+The CLI runs the checks, and the plugin does nothing without it, so installing the plugin includes installing the CLI. The plugin needs version 0.26.0 or later.
 
 The CLI runs on macOS and Linux, not on Windows, where npm stops with `EBADPLATFORM`. On Windows, install it in WSL 2 and run Claude Code or Codex in WSL too, since the plugin looks for the CLI where your agent runs; a GitHub Codespace works as well. On Linux it needs glibc 2.39 or newer ([Platforms](https://docs.actual.ai/install-cli#platforms)).
 
@@ -78,6 +78,10 @@ actual plugin update
 
 The plugin isn't in Codex's public plugin directory, which doesn't list plugins that carry hooks, so install it with the commands above. [Codex plugin](https://docs.actual.ai/install-plugin#codex) covers updates and removal.
 
+#### Amp
+
+Copy [`amp/actual.ts`](amp/actual.ts) into `~/.config/amp/plugins/`, or into `.amp/plugins/` in one repository. It needs Actual CLI 0.26.0 or later, which it installs when it's missing. Amp then checks each turn's changes, briefs the rules on the files your agent reads and edits, and refuses edits when the CLI can't check them. Amp has no plan check. To keep a rule's conflict, run the `actual check-override` command Amp shows you, in a separate terminal.
+
 #### Other agents
 
 `npx skills add actual-software/actual-plugin` installs the three skills alone, in Cursor, OpenCode or another agent. They run the CLI and write ADRs with you, without the checks, briefing or overrides, which need the plugin's hooks. [The skill on its own](https://docs.actual.ai/install-plugin#the-skill-on-its-own).
@@ -95,7 +99,7 @@ Optional:
   actual adr create "Use Postgres for storage" --policy "MUST: Services store relational data in Postgres."
   ```
 
-  Signed out, it writes the decision into `docs/adr/` as accepted, along with its rule file under `.actual/rules/`. Signed in, it saves the decision to Actual AI, and `actual adr refresh`, which the plugin runs for you, writes an accepted one's rule file; for a repository connected to GitHub, the sync pull request [app.actual.ai](https://app.actual.ai) opens also writes both files. `actual rules ls` lists the rule files the checks read and marks a draft as not enforced.
+  Signed out, it writes the decision into `docs/adr/` as accepted, along with its rule file under `.actual/rules/`. Signed in, it saves the decision to Actual AI, and `actual adr refresh`, which the plugin runs for you, writes an accepted one's rule file. `actual rules ls` lists the rule files the checks read and marks a draft as not enforced.
 
 From then on, every plan and every turn in that repository is checked against those decisions.
 
@@ -127,6 +131,10 @@ Both agents run the same hook scripts and the same CLI, so the rules, the verdic
 
 The [Codex guide](https://docs.actual.ai/guides/codex) covers each difference, the picker and unattended runs such as `codex exec`.
 
+### Telemetry
+
+Actual CLI sends usage telemetry to help us improve the product, never your code, diffs, file contents, or rule text. When you're signed in, usage is linked to your organization and members can see summaries in Actual. With the CLI release after 0.26.0, you'll see a one-time notice about telemetry for ADR reports on your first Claude Code or Codex session if you haven't seen it in a terminal. To turn off the CLI's telemetry, run `actual config set telemetry.enabled false`, or set `ACTUAL_NO_TELEMETRY=1` for a single shell or CI job. That also stops the end-of-turn question asking your agent which decisions it used, so the agent no longer runs `actual rules report-use` (the command the plugin approves automatically so it can answer). See [Privacy and telemetry](https://docs.actual.ai/resources/privacy-and-telemetry) for details on what's sent.
+
 ### More in the docs
 
 - [The plan and change checks](https://docs.actual.ai/concepts/plan-and-change-checks), [overrides](https://docs.actual.ai/guides/overrides) and [rule briefing](https://docs.actual.ai/guides/rule-briefs)
@@ -150,7 +158,7 @@ Contributions are welcome, whether that's a bug report, an idea or a pull reques
 Some good ways in:
 
 - **Open a Prompt Request.** Describe the problem and what you'd like instead in a [Prompt Request](https://github.com/actual-software/actual-plugin/issues/new?template=prompt_request.yml), or [report a bug](https://github.com/actual-software/actual-plugin/issues/new?template=bug_report.yml). You don't need to write code: once a maintainer approves the request, a coding agent builds it in a pull request that credits you. A check that got something wrong, a confusing message and a rough edge in Codex are all worth reporting. [CONTRIBUTING.md](CONTRIBUTING.md#start-with-a-prompt-request) says how a request becomes a change.
-- **Fix a hook or add a test.** The hooks are plain shell, and the tests replay recorded hook payloads from `hooks/tests/fixtures/`, so a payload that reproduces a bug is a useful contribution on its own.
+- **Fix a hook or add a test.** Each hook calls `actual hook <kind>` in the [Actual CLI](https://github.com/actual-software/actual-cli), so most hook behavior, and its tests, live there. The adapters here (`hooks/actual-hook.sh`, `amp/actual.ts`) and their tests in `hooks/tests/run.sh` cover finding the CLI and what happens when it can't run.
 - **Improve a skill.** The skills are Markdown. If one gave your agent a wrong step, or missed a case, change the text.
 
 To work on it, clone the repository and run the tests. The first needs bash and jq; neither needs the network or an installed actual CLI:

@@ -22,7 +22,8 @@ People install the plugin from a release, not from `main`. The plugin's entry in
 
 A change to anything under these paths changes what runs in a session, so it needs a CHANGELOG line (release and pin pull requests aside):
 
-- `hooks/`, including `hooks/lib/`, `hooks/hooks.json`, `hooks/codex-hooks.json` (which stays empty), `hooks/codex-user-hooks.json` and the mod, `hooks/register.js`
+- `hooks/`, including `hooks/hooks.json`, `hooks/codex-hooks.json` (which stays empty), `hooks/codex-user-hooks.json` and the mod, `hooks/register.js`
+- `amp/`, the Amp adapter
 - `skills/`
 - `commands/`
 - `.claude-plugin/`
@@ -49,6 +50,8 @@ Any code owner can release the plugin, whenever `## [Unreleased]` holds changes 
 ### 1. The release pull request
 
 Raise `version` to the same number in [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) and [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), since the hook scripts are shared and the hook harness fails when they differ. Move the lines under `## [Unreleased]` to a heading for the new version, `## [X.Y.Z] - YYYY-MM-DD`, dated the day it merges. Title it `chore(release): release X.Y.Z`. Before you merge, check that a published Actual CLI release reaches every minimum CLI version its lines name.
+
+If the Actual CLI's minimum supported version, or the release `hooks/actual-hook.sh` says this plugin needs, has passed the release `hooks/install-cli.sh` installs (`CLI_TAG`), move `CLI_TAG` and its four archive hashes to a newer release, checked with the `minisign` command in that file's comment. After any change to `hooks/install-cli.sh`, run `node amp/embed-installer.mjs`: the Amp adapter carries a copy, which the hook harness checks.
 
 Raise the minor number when the release adds something new, such as a hook, a mod feature or a skill capability; 1.3.0 added the implementation gate. A release of fixes and changes to what already exists raises the patch number, the way 1.4.1 stopped `turn-start.sh` running on a CLI too old for it.
 

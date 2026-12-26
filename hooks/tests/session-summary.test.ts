@@ -5,7 +5,6 @@ import type { On, ProcessRunInit } from 'claude-code'
 
 const ROOT = '/work/repo'
 const CWD = '/work/repo/src'
-const RULES = '/work/repo/.actual/rules'
 const SESSION = 'session-1'
 
 type Call = { argv: readonly string[]; init?: ProcessRunInit }
@@ -28,8 +27,8 @@ const beforeLine = (x: number, y: number): Answer => ran(JSON.stringify({ x, y, 
 const missing: Answer = { deny: 'spawn actual ENOENT' }
 const tooOld = ran('', 2)
 
-// Stands in for everything beneath the mod: the session, its environment, the
-// rules directory (holding `rules` entries), git, and the CLI, which answers
+// Stands in for everything beneath the mod: the session, its environment, and
+// the CLI, which answers
 // each `session summary` call with the next of `answers`, the last one
 // repeating. `beneath` is what the band's other rows draw, when anything, and
 // `preflight` what the plugin's own SessionStart hook answers.
@@ -37,56 +36,45 @@ function world(
   on: On,
   options: {
     answers: (Answer | Promise<Answer>)[]
-    rules?: string[]
     env?: Record<string, string>
     beneath?: string
     preflight?: object
-    // What `actual rules brief` gives each read or write, in turn, the last
-    // one repeating: '' is nothing new for the file, and `{ quiet }` is
-    // nothing with the `no-brief=` reason the CLI names on stderr.
-    briefs?: (string | { quiet: string })[]
+    // What the brief hook beneath (`actual hook after_tool`) adds to each
+    // tool call, in turn, the last one repeating: '' is nothing.
+    briefs?: string[]
+    // Which files exist; every one by default, so `actual` is on PATH.
+    exists?: (path: string) => boolean
   },
 ) {
   const clock = mock.clock(on)
-  mock.env(on, options.env ?? {})
+  mock.env(on, { PATH: '/usr/bin', HOME: '/home/u', ...options.env })
   let session = SESSION
   const summaries: Call[] = []
   const spawns: Call[] = []
-  const listed: string[] = []
   let renders = 0
   on('session.id', () => ({ value: session }))
-  on('session.root', () => ({ value: ROOT }))
-  on('session.cwd', () => ({ value: CWD }))
-  on('fs.list', ($, e) => {
-    listed.push(e.path)
-    const names = options.rules ?? ['R-001.md', 'R-002.md']
-    return { value: names.map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })) }
-  })
+  let here = { root: ROOT, cwd: CWD }
+  on('session.root', () => ({ value: here.root }))
+  on('session.cwd', () => ({ value: here.cwd }))
   const briefs = options.briefs ?? ['']
   on('process.run', ($, e) => {
     spawns.push(e)
-    if (e.argv[0] === 'git') return ran(`${ROOT}\n`)
-    if (e.argv[1] === 'rules') {
-      // The probe for the subcommand names the ADR header v2 marker, as 0.9.0 does.
-      if (e.argv.includes('--help')) return ran('Usage: actual rules brief\nCapability marker: adr-header-v2\n')
-      const brief = briefs.length > 1 ? briefs.shift()! : briefs[0]!
-      if (typeof brief === 'object') return { value: { ...ran('').value, stderr: `no-brief=${brief.quiet}\n` } }
-      return ran(brief ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: brief } }) : '')
-    }
     summaries.push(e)
     return options.answers.length > 1 ? options.answers.shift()! : options.answers[0]!
   })
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.complete', () => ({ text: '' }))
-  on('fs.exists', () => ({ value: true }))
+  on('fs.exists', ($, e) => ({ value: options.exists?.(String(e.path)) ?? true }))
   on('fs.read', ($, e) => {
     if (String(e.path).endsWith('/.claude-plugin/plugin.json')) return { value: '{"name":"actual-cli","version":"9.8.7"}' }
     throw new Error(`ENOENT: ${e.path}`)
   })
   on('ui.log', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
-  on('tool.call', () => ({ ref: 1, result: { stdout: 'OUT', stderr: '' }, text: 'OUT', isReadOnly: true }))
+  on('classic.PostToolUse', () => {
+    const brief = briefs.length > 1 ? briefs.shift()! : briefs[0]!
+    return brief ? { additionalContext: [brief] } : {}
+  })
   on('classic.SessionStart', () => options.preflight ?? { value: {} })
   on('ui.render', ($, e) => {
     if (e.component === 'AbovePrompt') renders += 1
@@ -98,8 +86,10 @@ function world(
     clock,
     summaries,
     spawns,
-    listed,
     renders: () => renders,
+    move: (dir: string) => {
+      here = { root: dir, cwd: dir }
+    },
     switchSession: (id: string) => {
       session = id
     },
@@ -176,104 +166,92 @@ test('redraws the band only when the line changes', async ($, on) => {
 })
 
 // A plan is a single turn, so a count read only at turn end stayed where it was
-// until the plan was approved. Each tool reaches the brief by its own path.
+// until the plan was approved. The brief hook records what it briefed and the
+// folders a read reached, so the band reads again after each tool call that
+// names a file, and after a shell call the hook briefed.
 const GOVERNED = `${CWD}/billing.ts`
 const CALLS = [
-  { tool: 'Read', file_path: GOVERNED },
-  { tool: 'Bash', command: 'cat billing.ts' },
-  { tool: 'Write', file_path: GOVERNED, content: 'export {}' },
+  { tool_name: 'Read', tool_input: { file_path: GOVERNED } },
+  { tool_name: 'Bash', tool_input: { command: 'cat billing.ts' } },
+  { tool_name: 'Write', tool_input: { file_path: GOVERNED, content: 'export {}' } },
 ]
 const BRIEF = '## Persistence\n- R-001 MUST: all persistence goes through the repository layer.'
+const after = (call: object, id: string) => ({ hook_event_name: 'PostToolUse', session_id: SESSION, cwd: CWD, tool_use_id: id, tool_response: {}, ...call })
 
 for (const call of CALLS) {
-  test(`rises within the turn when a ${call.tool} briefs a new ADR`, async ($, on) => {
+  test(`rises within the turn when a ${call.tool_name} briefs a new ADR`, async ($, on) => {
     const w = world(on, { answers: [counts(0, 12), counts(1, 12)], briefs: [BRIEF] })
     const band = await mountBand($)
     await $.session.start(start)
     await w.clock.settle()
     const before = await band.read()
-    await $.tool.call({ ...call, tool_use_id: `${call.tool}-1` })
+    const out = await $.classic.PostToolUse(after(call, `${call.tool_name}-1`))
     await w.clock.settle()
     expect([before, await band.read()]).toEqual([
       'Actual AI: 0 of 12 ADRs added to context',
       'Actual AI: 1 of 12 ADRs added to context',
     ])
     expect(w.summaries.length).toBe(2)
+    // The hook's answer reaches Claude Code as it gave it.
+    expect(out).toEqual({ additionalContext: [BRIEF] })
     await band.unmount()
   })
 }
 
-test('makes no call for a governed read already briefed', async ($, on) => {
-  const w = world(on, { answers: [counts(1, 12)], briefs: [{ quiet: 'already-briefed' }] })
+test('makes no call for a shell command the hook did not brief', async ($, on) => {
+  const w = world(on, { answers: [counts(1, 12)] })
   await $.session.start(start)
   await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: GOVERNED, tool_use_id: 'quiet-1' })
+  await $.classic.PostToolUse(after({ tool_name: 'Bash', tool_input: { command: 'npm test' } }, 'quiet-1'))
+  await $.classic.PostToolUse(after({ tool_name: 'Grep', tool_input: { pattern: 'x' } }, 'quiet-2'))
   await w.clock.settle()
   expect(w.summaries.length).toBe(1)
 })
 
 // The CLI notes an ungoverned read's folder before it answers, so the areas
 // clause can move on a read that briefs nothing.
-const UNGOVERNED = (n: number) => `${CWD}/scripts/s${n}.ts`
+const UNGOVERNED = (n: number) => ({ tool_name: 'Read', tool_input: { file_path: `${CWD}/scripts/s${n}.ts` } })
 const noArea = (areas: string[]): Answer =>
   said(`Actual AI: no ADR covers the ${areas.length > 1 ? `${areas.length} areas` : 'area'} you worked in`, { x: 0, y: 12, areas })
 
 test('moves the areas clause within the turn after an ungoverned read', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12), noArea(['src/scripts'])], briefs: [{ quiet: 'ungoverned' }] })
+  const w = world(on, { answers: [counts(0, 12), noArea(['src/scripts'])] })
   const band = await mountBand($)
   await $.session.start(start)
   await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: UNGOVERNED(1), tool_use_id: 'ungoverned-1' })
+  await $.classic.PostToolUse(after(UNGOVERNED(1), 'ungoverned-1'))
   await w.clock.settle()
   expect(await band.read()).toBe('Actual AI: no ADR covers the area you worked in')
   expect(w.summaries.length).toBe(2)
   await band.unmount()
 })
 
-test('a burst of ungoverned reads costs one call', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12), noArea(['src/scripts'])], briefs: [{ quiet: 'ungoverned' }] })
+test('a burst of reads costs one call', async ($, on) => {
+  const w = world(on, { answers: [counts(0, 12), noArea(['src/scripts'])] })
   await $.session.start(start)
   await w.clock.settle()
-  await Promise.all(
-    [1, 2, 3].map(n => $.tool.call({ tool: 'Read', file_path: UNGOVERNED(n), tool_use_id: `burst-${n}` })),
-  )
+  await Promise.all([1, 2, 3].map(n => $.classic.PostToolUse(after(UNGOVERNED(n), `burst-${n}`))))
   await w.clock.settle()
   expect(w.summaries.length).toBe(2)
 })
 
-test('ungoverned reads during a running call queue one more, which shows', async ($, on) => {
+test('reads during a running call queue one more, which shows', async ($, on) => {
   let slow: (a: Answer) => void = () => {}
   const w = world(on, {
     answers: [counts(0, 12), new Promise<Answer>(resolve => (slow = resolve)), noArea(['src/scripts', 'src/tools'])],
-    briefs: [{ quiet: 'ungoverned' }],
   })
   const band = await mountBand($)
   await $.session.start(start)
   await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: UNGOVERNED(1), tool_use_id: 'during-1' })
+  await $.classic.PostToolUse(after(UNGOVERNED(1), 'during-1'))
   await w.clock.settle()
-  for (const n of [2, 3]) await $.tool.call({ tool: 'Read', file_path: UNGOVERNED(n), tool_use_id: `during-${n}` })
+  for (const n of [2, 3]) await $.classic.PostToolUse(after(UNGOVERNED(n), `during-${n}`))
   await w.clock.settle()
   expect(w.summaries.length).toBe(2)
   slow(noArea(['src/scripts']))
   await w.clock.settle()
   expect(w.summaries.length).toBe(3)
   expect(await band.read()).toBe('Actual AI: no ADR covers the 2 areas you worked in')
-  await band.unmount()
-})
-
-test('counts the brief the session budget withheld, which the CLI recorded', async ($, on) => {
-  const w = world(on, {
-    answers: [counts(0, 12), counts(1, 12)],
-    briefs: [BRIEF],
-    env: { ACTUAL_RULES_BRIEF_MAX_SESSION_CHARS: '10' },
-  })
-  const band = await mountBand($)
-  await $.session.start(start)
-  await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: GOVERNED, tool_use_id: 'over-1' })
-  await w.clock.settle()
-  expect(await band.read()).toBe('Actual AI: 1 of 12 ADRs added to context')
   await band.unmount()
 })
 
@@ -286,7 +264,7 @@ test("a brief's refresh that lands after the turn's own leaves the newer line", 
   const band = await mountBand($)
   await $.session.start(start)
   await w.clock.settle()
-  await $.tool.call({ tool: 'Read', file_path: GOVERNED, tool_use_id: 'slow-1' })
+  await $.classic.PostToolUse(after(CALLS[0]!, 'slow-1'))
   await $.turn.complete(turn('t1'))
   await w.clock.settle()
   slow(counts(1, 12))
@@ -365,37 +343,28 @@ test('shows nothing when the CLI predates the line, and builds none from x and y
   await band.unmount()
 })
 
-test('runs the CLI with the session id and the rules directory the briefs use', async ($, on) => {
+// The CLI finds the repository and its rules folder as the hooks do: from the
+// session's working folder, with the folder the session started in as
+// CLAUDE_PROJECT_DIR, which Claude Code gives hooks and not a mod.
+test('runs the CLI where the hooks run, with what the hooks are given', async ($, on) => {
   const w = world(on, { answers: [counts(0, 12)] })
   await $.session.start(start)
   await w.clock.settle()
-  expect(w.listed).toEqual([RULES])
-  expect(w.spawns).toEqual([
-    { argv: ['git', 'rev-parse', '--show-toplevel'], init: { cwd: ROOT, timeoutMs: 2000 } },
-    {
-      argv: ['actual', 'session', 'summary', '--session', SESSION, '--rules-dir', RULES, '--json'],
-      init: { cwd: ROOT, timeoutMs: 2000, env: { ACTUAL_PLUGIN_VERSION: '9.8.7' } },
-    },
+  expect(w.spawns.map(s => [s.argv, s.init?.cwd])).toEqual([
+    [['actual', 'session', 'summary', '--session', SESSION, '--host', 'claude-code', '--json'], CWD],
   ])
+  const env = w.spawns[0]!.init?.env ?? {}
+  // The /plugin rows go as the variables hooks read, and an unset row not at all.
+  expect([env.ACTUAL_PLUGIN_VERSION, env.CLAUDE_PROJECT_DIR, env.CLAUDE_PLUGIN_OPTION_ALLHOOKS]).toEqual(['9.8.7', ROOT, 'true'])
+  expect('CLAUDE_PLUGIN_OPTION_LIMIT' in env).toBe(false)
 })
 
-test('counts against ACTUAL_RULES_DIR, as the briefs do', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 3)], env: { ACTUAL_RULES_DIR: '/elsewhere/rules' } })
-  await $.session.start(start)
-  await w.clock.settle()
-  expect(w.listed).toEqual(['/elsewhere/rules'])
-  expect(w.summaries.map(c => c.argv)).toEqual([
-    ['actual', 'session', 'summary', '--session', SESSION, '--rules-dir', '/elsewhere/rules', '--json'],
-  ])
-})
-
-test('shows nothing without rule files, and runs no CLI', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12)], rules: ['README.txt'] })
+test('shows nothing where the CLI finds nothing governed', async ($, on) => {
+  const w = world(on, { answers: [ran('{"line": null}')] })
   const band = await mountBand($)
   await $.session.start(start)
   await w.clock.settle()
   expect(await band.read()).toBe('')
-  expect(w.summaries).toEqual([])
   await band.unmount()
 })
 
@@ -437,43 +406,6 @@ test('shows nothing when the CLI predates session summary', async ($, on) => {
   await w.clock.settle()
   expect(w.summaries.length).toBe(1)
   expect(await band.read()).toBe('')
-  await band.unmount()
-})
-
-test('does nothing inside an actual-cli subprocess', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12)], env: { ACTUAL_CLI_SUBPROCESS: '1' } })
-  const band = await mountBand($)
-  await $.session.start(start)
-  await $.turn.complete(turn('t1'))
-  await $.classic.SessionStart({ source: 'clear' })
-  await w.clock.settle()
-  expect(await band.read()).toBe('')
-  expect(w.spawns).toEqual([])
-  expect(w.listed).toEqual([])
-  await band.unmount()
-})
-
-// Every hook off hides the band too, by either name, and runs no CLI for it.
-for (const env of [{ ACTUAL_HOOKS: 'off' }, { ACTUAL_PLAN_GATE: 'off' }]) {
-  test(`is hidden with ${Object.keys(env)[0]}=off`, async ($, on) => {
-    const w = world(on, { answers: [counts(0, 12)], env })
-    const band = await mountBand($)
-    await $.session.start(start)
-    await $.turn.complete(turn('t1'))
-    await $.classic.SessionStart({ source: 'clear' })
-    await w.clock.settle()
-    expect(await band.read()).toBe('')
-    expect(w.summaries).toEqual([])
-    await band.unmount()
-  })
-}
-
-test('stays on with briefing off, since it counts what the checks recorded too', async ($, on) => {
-  const w = world(on, { answers: [counts(0, 12)], env: { ACTUAL_RULES_BRIEF: 'off' } })
-  const band = await mountBand($)
-  await $.session.start(start)
-  await w.clock.settle()
-  expect(await band.read()).toBe('Actual AI: 0 of 12 ADRs added to context')
   await band.unmount()
 })
 
@@ -543,16 +475,33 @@ test('a slow call that lands after a newer one does not overwrite it', async ($,
   await band.unmount()
 })
 
-test('refreshes on /clear, compaction, resume and fork, and leaves startup to session start', async ($, on) => {
+test('refreshes once each start\'s hook has run: startup, /clear, compaction, resume and fork', async ($, on) => {
   const w = world(on, { answers: [counts(0, 12)] })
-  await $.classic.SessionStart({ source: 'startup' })
-  await w.clock.settle()
-  expect(w.summaries.length).toBe(0)
-  for (const source of ['clear', 'compact', 'resume', 'fork'] as const) {
+  for (const source of ['startup', 'clear', 'compact', 'resume', 'fork'] as const) {
     await $.classic.SessionStart({ source })
     await w.clock.settle()
   }
-  expect(w.summaries.length).toBe(4)
+  expect(w.summaries.length).toBe(5)
+})
+
+test('shows the band right after the session start that installed the CLI', async ($, on) => {
+  // No CLI when the session starts; the plugin's SessionStart hook installs it.
+  const w = world(on, { answers: [missing, counts(0, 12)] })
+  const band = await mountBand($)
+  await $.session.start(start)
+  await w.clock.settle()
+  const before = await band.read()
+  await $.classic.SessionStart({ source: 'startup' })
+  await w.clock.settle()
+  expect([before, await band.read()]).toEqual(['', 'Actual AI: 0 of 12 ADRs added to context'])
+  await band.unmount()
+})
+
+test('runs the CLI from ~/.local/bin when no PATH folder holds it', async ($, on) => {
+  const w = world(on, { answers: [counts(0, 12)], exists: path => path === '/home/u/.local/bin/actual' })
+  await $.session.start(start)
+  await w.clock.settle()
+  expect(w.spawns.map(s => s.argv[0])).toEqual(['/home/u/.local/bin/actual'])
 })
 
 test('/clear shows the count for the new session', async ($, on) => {
@@ -601,4 +550,18 @@ test('fits the width of the band', async ($, on) => {
   await w.clock.settle()
   expect(await band.read()).toBe('Actual AI: 3 of 12 ADRs\u2026')
   await band.unmount()
+})
+
+
+// The folder a session started in stays CLAUDE_PROJECT_DIR through /cd, as for
+// the hooks, while the CLI runs in the folder the session is in now.
+test('keeps the launch folder as the project folder after the session moves', async ($, on) => {
+  const w = world(on, { answers: [counts(0, 1)] })
+  await $.session.start(start)
+  await w.clock.settle()
+  w.move('/elsewhere/pkg')
+  await $.turn.complete(turn('t1'))
+  await w.clock.settle()
+  const last = w.summaries.at(-1)!
+  expect([last.init?.cwd, last.init?.env?.CLAUDE_PROJECT_DIR]).toEqual(['/elsewhere/pkg', ROOT])
 })
