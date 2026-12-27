@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Amp now shows your agent the applicable rules alongside a successful `edit_file` diff or an edit error. When Amp reports a cancellation, the plugin includes the rules in that result too. If one repository refuses a patch, the refusal includes rules already collected from the others. Thanks @myousefi2016 for [#261](https://github.com/actual-software/actual-plugin/pull/261). See [Amp](https://docs.actual.ai/install-plugin#amp)
 
 ### Changed
+- Before sending your decision files to Actual AI with `actual adr create --all`, your agent names every decision that will govern immediately, including those whose ADR headers omit the status. Drafts stay drafts. See [Send every decision file to Actual AI](https://docs.actual.ai/guides/write-and-draft-decisions#send-every-decision-file-to-actual-ai)
 - In the `actual` skill, the `actual impl-check` row now notes that piped stdin is read until it closes (and an empty pipe counts as nothing to check even on a dirty tree), so callers in piped shells should add `< /dev/null`. Thanks @georgeu2000. See [impl-check](https://docs.actual.ai/cli/impl-check).
 
 ### Added
