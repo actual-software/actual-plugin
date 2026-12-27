@@ -184,7 +184,7 @@ actual adr create "<title>" \
 
 If the checkout's repository isn't in Actual AI and the CLI can't add it (under CI, or after an admin removed it), `create` says so on stderr and writes into `docs/adr/` as it does signed out. Its result is then the signed-out one, and from actual 0.23.0 it refuses a look-alike under `docs/adr/` the same way.
 
-Pass `--status accepted` only for an ADR the person chose to accept. Without it, the CLI saves a draft from an agent's shell. Never add it on your own. Leave out `--deciders`, which only a signed-out `create` takes.
+Pass `--status accepted` only for an ADR the person explicitly chose to accept. “Take the recommended options” doesn't count, even on a handoff from adr-bootstrap. If the person approved creation but didn't choose a status, pass `--status draft` so the ADR can't govern before review. Leave out `--deciders`, which only a signed-out `create` takes.
 
 Create one ADR per command, and read each result before the next:
 

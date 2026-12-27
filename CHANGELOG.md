@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Amp now checks commits in each checkout your agent edits or uses as a shell working directory, even if the workspace itself is outside Git. If Actual can’t record the starting revision, Amp refuses edits there and leaves shell commands available for repairs. Thanks to @myousefi2016 (#251). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
 - Amp now shows your agent the applicable rules alongside a successful `edit_file` diff or an edit error. When Amp reports a cancellation, the plugin includes the rules in that result too. If one repository refuses a patch, the refusal includes rules already collected from the others. Thanks @myousefi2016 for [#261](https://github.com/actual-software/actual-plugin/pull/261). See [Amp](https://docs.actual.ai/install-plugin#amp)
 
+### Fixed
+- The adr-bootstrap and adr-draft skills no longer treat “take the recommended options” as permission to accept decisions. Signed in, decisions you chose to create without picking a status stay drafts. Thanks @benw5483 ([#94](https://github.com/actual-software/actual-plugin/pull/94)). See [Your picks](https://docs.actual.ai/plugin/skills/adr-bootstrap#your-picks)
+
 ### Changed
 - In the `actual` skill, the `actual impl-check` row now notes that piped stdin is read until it closes (and an empty pipe counts as nothing to check even on a dirty tree), so callers in piped shells should add `< /dev/null`. Thanks @georgeu2000. See [impl-check](https://docs.actual.ai/cli/impl-check).
 

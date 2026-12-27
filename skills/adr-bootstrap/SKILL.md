@@ -204,6 +204,8 @@ Most people take the set as proposed, so lead with that, and show each draft's f
 
 Before asking, summarize every draft in one line, numbered in ranked order: its title, how many MUST and SHOULD policies it has, and its scope (`whole repository`, or its globs), followed by what it rests on. For example: `3. Services reach the database through the repository layer: 2 MUST, 1 SHOULD; services/**. Rests on: imports in services/*/db.ts.`
 
+“Recommended” is advice, not the person's answer. Even when told to take the recommended options, don't pick “Accept all” for them. If they chose which ADRs to create but didn't choose a status, save those picks as drafts when signed in. Signed out, wait for explicit acceptance.
+
 ### Up to about 15 drafts
 
 Ask one interactive question (`AskUserQuestion` in Claude Code):
