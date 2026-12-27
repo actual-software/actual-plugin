@@ -161,13 +161,13 @@ actual adr create "<title>" \
   --json
 ```
 
-- Always pass `--status accepted` here: the person said yes to an accepted ADR. From a CLI newer than 0.23.0, a `create` run from an agent's shell without it writes a draft with no rule file, which no check reads.
+- Always pass `--status accepted` here: the person said yes to an accepted ADR. On CLI versions that default agent-created decisions to drafts, `create` without it writes no rule file.
 - `--json` prints `adr_id`, `status`, `decision_file`, the new file under `docs/adr/`, and `rule_file`, its rule file under `.actual/rules/`. If `status` says `draft` or `rule_file` is missing, the ADR doesn't govern: tell the person so instead of saying the checks enforce it.
 - From a CLI newer than 0.23.0, `warnings` holds a warning naming each `--scope` glob that matches no file in the repository, with the `actual adr update` that fixes them; it's left out when there are none. The decision is still written, exactly as the person approved it. Pass the warning on, and ask whether to fix the glob with that command or keep it for files that come later. When the warning names every glob of the scope that doesn't start with `!`, the checks don't apply the decision yet: tell the person so, instead of saying the checks enforce it.
 - The CLI runs Actual AI's save check first. When the decision would be refused it writes nothing, lists each reason and exits 1: fix the draft and run it again.
 - From actual 0.23.0 it also compares the decision with the decision docs under `docs/adr/`, as `actual adr check` does. When it looks like one of them, it writes nothing, names each file it looks like and exits 1. Show the person those files and ask, in one interactive question as above, whether to keep both, fold the new decision into the existing one with `actual adr update`, or drop it. Re-run the same command with `--allow-duplicate` only when they say to keep both. Before 0.23.0 the CLI writes it anyway, and **Check the file** finds the duplicate afterwards.
 - The file's name starts with the decision's new id, so `create` can't replace a file the repository has.
-- Never pass `--status draft` signed out. Up to actual 0.23.0 the CLI refuses it (exit 2).
+- Never pass `--status draft` signed out. CLI versions without local draft support, including 0.26.0, refuse it (exit 2).
 
 Then add the draft's Rationale, Consequences and References to the end of `decision_file`, in the template's shape and spaced the way the CLI spaces them, so a later `actual adr update` can write the file back whole. After the last policy comes one blank line and `## Rationale` if the draft has one, then a blank line and `## Consequences` if it has any, then two blank lines and `## References` if it has any. A blank line follows each heading, items are `- ` lines, and `## Consequences` keeps both labels, `Positive:` and `Negative:`, even when one list is empty. Don't change anything above them.
 
