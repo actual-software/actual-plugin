@@ -31,20 +31,13 @@ actual config path
 
 | Key | Type | Default | Validation | Purpose |
 |-----|------|---------|------------|---------|
-| `api_url` | string | `https://api-service.api.prod.actual.ai` | URL format | API server URL |
+| `api_url` | string | `https://api-service.api.prod.actual.ai` | URL format | Default telemetry base URL |
 | `model` | string | (none) | non-empty | Default model for ALL runners (runner is auto-inferred from model name) |
 | `runner` | enum | claude-cli | One of: claude-cli, anthropic-api, openai-api, codex-cli, cursor-cli | AI runner backend |
-| `batch_size` | u32 | 15 | min 1 | ADRs per API batch |
-| `concurrency` | u32 | 10 | min 1 | Parallel API requests |
 | `invocation_timeout_secs` | u64 | 600 | min 1 | Runner timeout in seconds |
-| `max_budget_usd` | f64 | (none) | positive, finite | Spending cap for tailoring |
-| `max_turns` | u32 | (none) | min 1 | Max conversation turns (claude-cli only) |
+| `max_budget_usd` | f64 | (none) | positive, finite | Spending cap for claude-cli |
 | `max_tokens` | u32 | (none) | min 1 | Max output tokens (anthropic-api only, default 16384) |
-| `max_per_framework` | u32 | (none) | min 1 | Max ADRs per framework |
-| `include_general` | bool | (none) | true/false | Include general (non-framework) ADRs |
-| `include_categories` | string | (none) | comma-separated | Only include these ADR categories |
-| `exclude_categories` | string | (none) | comma-separated | Exclude these ADR categories |
-| `output_format` | enum | claude-md | One of: claude-md, agents-md, cursor-rules | Output file format |
+| `output_format` | enum | claude-md | One of: claude-md, agents-md, cursor-rules | File inspected by `actual status` |
 | `anthropic_api_key` | string | (none) | non-empty | Anthropic API key |
 | `openai_api_key` | string | (none) | non-empty | OpenAI API key |
 | `cursor_api_key` | string | (none) | non-empty | Cursor API key |
@@ -68,23 +61,13 @@ The runner resolution order is:
 
 All numeric keys have a minimum of 1. Setting a value below the minimum results in a `ConfigError`.
 
-- `batch_size`: Controls how many ADRs are fetched per API call. Higher values mean fewer round trips but larger payloads.
-- `concurrency`: Controls how many API requests run in parallel. Higher values are faster but may hit rate limits.
 - `invocation_timeout_secs`: How long to wait for the AI runner to respond per invocation. Increase this for slow models or large codebases.
-- `max_budget_usd`: Must be positive and finite. Prevents runaway spending during tailoring.
-- `max_turns`: Only used by claude-cli runner. Limits the number of conversation turns.
+- `max_budget_usd`: Must be positive and finite.
 - `max_tokens`: Only used by anthropic-api runner. Controls the maximum number of output tokens per API call (default 16384). Increase this if responses are being truncated for large repositories with many ADRs.
 
-### Category Filtering
+### Legacy settings
 
-`include_categories` and `exclude_categories` accept comma-separated category names:
-
-```bash
-actual config set include_categories "security,performance"
-actual config set exclude_categories "testing"
-```
-
-These are mutually exclusive in practice: use one or the other to filter which ADR categories are synced.
+Keep `batch_size`, `concurrency`, `max_turns`, `include_categories`, `exclude_categories`, `include_general`, `max_per_framework` and `rejected_adrs` in existing configs. CLI 0.27.0 retains these values but no longer generates context files. `output_format` still selects the file `actual status` inspects.
 
 ### API Keys in Config
 
@@ -127,24 +110,7 @@ There is no `config get <key>` subcommand. Use `config show` to view all values.
 
 ## Cache Management
 
-The CLI caches analysis and tailoring results in `~/.actualai/actual/config.yaml` under the `cached_analysis` and `cached_tailoring` keys. These are managed automatically.
-
-To clear the cache manually:
-
-```bash
-actual cache clear
-```
-
-This removes both `cached_analysis` and `cached_tailoring` entries from the config file. Other config values are preserved.
-
-### Cache Behavior
-
-| Property | Analysis cache | Tailoring cache |
-|----------|---------------|-----------------|
-| TTL | 7 days | 7 days |
-| Max size | 10 MiB | 10 MiB |
-| Key | git HEAD + config hash | ADR content hash + codebase hash |
-| Bypass | `--force` flag | `--force` flag |
+`actual cache clear` removes legacy `analysis-cache.yaml` and `tailoring-cache.yaml` beside the config file. It leaves the settings and repository files in place.
 
 ## Environment Variable Overrides
 

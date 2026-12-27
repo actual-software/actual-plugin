@@ -13,9 +13,7 @@ description: >-
   Actual AI, installing or upgrading the CLI, configuring runners or
   models, troubleshooting the CLI and its hooks, or finding and normalizing
   ADRs in docs/adr/ written outside Actual (adr discover, adr normalize).
-  Runs the deprecated actual adr-bot
-  (CLAUDE.md, AGENTS.md and Cursor rules written from ADRs) and the
-  advisor (org-scoped architecture Q&A) only when the user asks for them.
+  Helps migrate existing adr-bot files and runs the Advisor for organization-scoped architecture questions on request.
 
 ---
 
@@ -89,20 +87,19 @@ release.
 | `actual adr accept <id>` | Accept a suggestion (needs `login`) | `--json` |
 | `actual adr reject <id>` | Reject a suggestion, saving the reason with it (needs `login`) | `--reason <text>` (required, up to 10,000 characters), `--json` |
 | `actual adr refresh` | Bring the rule files in `.actual/rules/` in step with the decisions, from `docs/adr/` signed out or Actual AI signed in; signed in, lists the files under `docs/adr/` that `create --all` would send; recommends the `adr-bootstrap` skill when no decision governs the repository, or `normalize` when files under `docs/adr/` aren't normalized yet, and always exits 0. This plugin's hooks run it before each of theirs | `--timeout-ms <ms>`, `--json`, `--root <path>` |
-| `actual status` | Check the state of the files `adr-bot` writes | `--verbose` |
+| `actual status` | Check the state of the existing context files | `--verbose` |
 | `actual auth` | Check the runner (coding-agent) auth status | (none) |
 | `actual config show` | Display current config | (none) |
 | `actual config set <key> <value>` | Set a config value | (none) |
 | `actual config path` | Print config file path | (none) |
 | `actual runners` | List available runners | (none) |
 | `actual models` | List known models by runner | (none) |
-| `actual cache clear` | Clear local analysis and tailoring caches | (none) |
-| `actual adr-bot` | Deprecated; on request only: analyze repo, fetch ADRs, tailor, write `CLAUDE.md`, `AGENTS.md` or Cursor rules | `--dry-run [--full]`, `--force`, `--no-tailor`, `--project PATH`, `--model`, `--runner`, `--verbose`, `--reset-rejections`, `--max-budget-usd`, `--no-tui`, `--output-format`, `--show-errors` |
+| `actual cache clear` | Clear legacy analysis and tailoring caches | (none) |
 | `actual advisor "<query>"` | On request only: ask the Advisor an architecture question (needs `login`) | Released v0.2.0: `--org <uuid>`, `--repo <uuid>`, `--api-url <url>`; newer builds may add named/automatic scope |
 
 ## Sign-in
 
-These commands manage your **Actual AI platform** identity (your account/org) and are **separate from `actual auth`** — `actual auth` only checks the local coding-agent/runner (claude/codex/cursor) that the checks' judge and `adr-bot` drive. `plan-check`, `impl-check`, `rules` and `adr check` run signed out, and so does `adr create`, which then writes into `docs/adr/`; `advisor` needs a sign-in, and signed in the `adr` commands act on the organization's decisions in Actual AI. (The runner/model sections below pertain to the checks' judge and `adr-bot`, not to these.)
+These commands manage your **Actual AI platform** identity (your account/org) and are **separate from `actual auth`** — `actual auth` only checks the local coding-agent/runner (claude/codex/cursor) that the checks use. `plan-check`, `impl-check`, `rules` and `adr check` run signed out, and so does `adr create`, which then writes into `docs/adr/`; `advisor` needs a sign-in, and signed in the `adr` commands act on the organization's decisions in Actual AI. (The runner/model sections below pertain to the checks' judge, not to these.)
 
 **Endpoint config** — production works without an override.
 - `login` reads `--api-url <url>`, then `ACTUAL_AUTH_URL`, then defaults to `https://app.actual.ai`.
@@ -855,9 +852,11 @@ The checks read only `.actual/rules/`, so an ADR a person or an agent writes int
 
 Never normalize a `synced` or `synced-edited` decision; Actual AI holds it. Convert `legacy` (adr-bot) ADRs only on request. Ask before `--push`, which saves the decisions to the user's Actual AI organization. All of this works without an Actual AI account.
 
-## adr-bot and the Advisor (on request)
+If asked to run `actual adr-bot` or regenerate context files, explain that Actual CLI 0.27.0 removed the command. Leave existing files and settings in place. Offer `actual adr create` for a new decision. For existing ADRs, show `actual adr normalize --all --legacy --dry-run` first and ask before converting. The preview can include non-legacy ADRs too.
 
-Run `actual adr-bot` only when the user asks for it, or for ADR guidance written into `CLAUDE.md`, `AGENTS.md` or Cursor rules, and `actual advisor` only when the user asks for the Advisor. `actual adr-bot` is deprecated and will be removed in a later release. When the user asks for it, say so first and offer `actual adr create` for a new decision, or, for the ADRs adr-bot already wrote, converting them with `actual adr normalize --all --legacy` (showing the `--dry-run` result first), which asks which ones the checks should enforce. Run adr-bot only if the user still wants it. Neither is part of governance. Their full reference is at docs.actual.ai: https://docs.actual.ai/guides/context-files-with-adr-bot and https://docs.actual.ai/guides/ask-the-advisor, with each command's flags at https://docs.actual.ai/cli/adr-bot and https://docs.actual.ai/cli/advisor. The adr-bot workflow follows in Non-Interactive Environments, Sync Quick Reference and Operational Workflow: Running Sync, with its files in Output Formats.
+## Advisor (on request)
+
+Run `actual advisor` only when the user asks for the Advisor.
 
 **Endpoint config** — `advisor` reads `--api-url <url>`, then `ACTUAL_API_URL`, then defaults to `https://api-service.api.prod.actual.ai`.
 
@@ -894,100 +893,6 @@ Scope behavior is version-dependent:
 Always inspect `actual advisor --help` before using the newer scope workflow.
 
 > For the full OAuth flow, scopes, multi-org selection, the advisor poll model, and org/repo scoping, see `references/platform-advisor.md`.
-
-## Non-Interactive Environments
-
-This skill runs inside coding agents (Claude Code, Codex, Cursor) where the Bash tool does **not** provide a TTY. The CLI's TUI prompts and confirmation dialogs will fail with `TerminalIOError` unless disabled.
-
-**Always pass `--force --no-tui`** on every `actual adr-bot` invocation:
-- `--no-tui` disables TUI rendering that requires a terminal
-- `--force` skips interactive confirmation prompts that cannot receive input
-
-Use the agent's built-in question/confirmation tools (e.g., `AskUserQuestion`) for user confirmation instead of relying on CLI prompts.
-
-## Sync Quick Reference
-
-The most common sync patterns:
-
-```bash
-# Preview what sync would do (safe, no file changes)
-actual adr-bot --dry-run --force --no-tui
-
-# Preview with full content
-actual adr-bot --dry-run --full --force --no-tui
-
-# Run sync
-actual adr-bot --force --no-tui
-
-# Sync specific subdirectories only (monorepo)
-actual adr-bot --force --no-tui --project services/api --project services/web
-
-# Use a specific runner/model
-actual adr-bot --force --no-tui --runner anthropic-api --model claude-sonnet-4-6
-
-# Skip AI tailoring (use raw ADRs)
-actual adr-bot --force --no-tui --no-tailor
-
-# Re-offer previously rejected ADRs
-actual adr-bot --force --no-tui --reset-rejections
-
-# Set spending cap
-actual adr-bot --force --no-tui --max-budget-usd 5.00
-```
-
-> For the complete 13-step sync internals, see `references/sync-workflow.md`.
-
-## Operational Workflow: Running Sync
-
-Follow this pattern whenever running sync. Do NOT skip pre-flight.
-
-### Before anything: say it's deprecated (LOW freedom)
-
-`actual adr-bot` is deprecated. Before the first adr-bot command in a conversation, tell the user so and offer the alternatives in [adr-bot and the Advisor](#adr-bot-and-the-advisor-on-request). Continue only if they still want adr-bot.
-
-### 0. Verify CLI installed (LOW freedom -- exact check)
-
-```bash
-command -v actual       # Must succeed before anything else
-```
-
-If missing, follow the install steps in [CLI Not Installed](#cli-not-installed) above. Do NOT proceed until `actual --version` succeeds.
-
-### 1. Pre-flight (LOW freedom -- exact commands)
-
-```bash
-actual runners          # Verify runner is available
-actual auth             # Verify authentication (for claude-cli)
-actual config show      # Review current configuration
-```
-
-If any check shows a problem, diagnose and fix before proceeding.
-
-### 2. Dry-run (LOW freedom -- exact command)
-
-```bash
-actual adr-bot --dry-run --force --no-tui [--full] [user's flags]
-```
-
-Show the user what would change. Let them review.
-
-### 3. Confirm (HIGH freedom)
-
-Ask user if they want to proceed using the agent's built-in tools (e.g., `AskUserQuestion`). Do NOT rely on CLI prompts — they will fail in non-interactive shells. If no, stop.
-
-### 4. Execute (LOW freedom -- exact command)
-
-```bash
-actual adr-bot --force --no-tui [user's flags]
-```
-
-### 5. On failure: Diagnose
-
-Match the error against the troubleshooting table below. For full error details, load `references/error-catalog.md`.
-
-### 6. Fix and retry
-
-Apply the fix, then return to step 1 to verify.
 
 ## Operational Workflow: Diagnostics
 
@@ -1031,9 +936,8 @@ Use inline commands instead when checking a single thing (e.g., just `actual aut
 | RunnerOutputParse | 1 | Could not parse runner output | Check model compatibility |
 | RunnerTimeout | 1 | Runner exceeded time limit | Increase `invocation_timeout_secs` |
 | ConfigError | 1 | Invalid config file | Check YAML syntax, run `actual config show` |
-| AnalysisEmpty | 1 | No analysis results | Check project path, repo content |
-| TailoringValidationError | 1 | Tailored output invalid | Retry, or use `--no-tailor` |
-| TerminalIOError | 1 | CLI needs a TTY (non-interactive shell) | Add `--force --no-tui` flags |
+| TailoringValidationError | 1 | The model refused the request | Review the refusal before retrying |
+| TerminalIOError | 1 | CLI needs a TTY (non-interactive shell) | Run in a terminal |
 | AdrInvalid | 1 | A decision failed the save check, or a value didn't parse | Fix each reason the message lists |
 | AdrCheckFailed | 1 | `adr check` found failing files, or `create --all` didn't save one | Fix the files the report names |
 | AdrDuplicate | 1 | `create` found a look-alike decision, in Actual AI or (from CLI 0.23.0) under `docs/adr/`, and saved nothing | Update that decision, or `--allow-duplicate` if the user wants both |
@@ -1048,7 +952,7 @@ Use inline commands instead when checking a single thing (e.g., just `actual aut
 
 | Code | Category | Errors |
 |------|----------|--------|
-| 1 | General / runtime, and check findings | RunnerFailed, RunnerOutputParse, ConfigError, RunnerTimeout, AnalysisEmpty, TailoringValidationError, InternalError, TerminalIOError, AdrInvalid, AdrCheckFailed, AdrDuplicate, SelfUpdateFailed, Sec1KeyUnsupported, PlanNotConforming, ImplNotConforming |
+| 1 | General / runtime, and check findings | RunnerFailed, RunnerOutputParse, ConfigError, RunnerTimeout, TailoringValidationError, InternalError, TerminalIOError, AdrInvalid, AdrCheckFailed, AdrDuplicate, SelfUpdateFailed, Sec1KeyUnsupported, PlanNotConforming, ImplNotConforming |
 | 2 | Setup, sign-in and arguments | ClaudeNotFound, ClaudeNotAuthenticated, CodexNotFound, CodexNotAuthenticated, CursorNotFound, CursorNotAuthenticated, ApiKeyMissing, CodexCliModelRequiresApiKey, NoRunnerAvailable, NotLoggedIn, AdrAccessDenied, AdrRepoRequired, AdrPathway, ActualTokenRefused, OrgMismatch, NotAvailable (CLI after 0.21.0), InvalidArgument, RepoNotFound, RepoChoice, BugReportChanged, NotInteractive, SelfUpdateRefused |
 | 3 | Billing / API | CreditBalanceTooLow, ApiError, ApiResponseError, ServiceUnavailable, AdrCreateUnconfirmed, AdrNotFound, AdrNotAllowed, AdrNotSaved, AdrPublishUnconfirmed, BugReportNotSent |
 | 4 | User cancelled | UserCancelled |
@@ -1066,31 +970,11 @@ Most-used config keys:
 |-----|---------|---------|
 | `runner` | claude-cli | Which runner to use |
 | `model` | claude-sonnet-4-6 | Model for Anthropic runners |
-| `output_format` | claude-md | Output format: claude-md, agents-md, cursor-rules |
-| `batch_size` | 15 | ADRs per batch (min 1) |
-| `concurrency` | 10 | Parallel requests (min 1) |
+| `output_format` | claude-md | File inspected by `actual status`: claude-md, agents-md, cursor-rules |
 | `invocation_timeout_secs` | 600 | Runner timeout in seconds (min 1) |
 | `max_budget_usd` | (none) | Spending cap (positive, finite) |
 
-> For all 18 config keys with validation rules, see `references/config-reference.md`.
-
-## Output Formats
-
-| Format | File | Header |
-|--------|------|--------|
-| claude-md (default) | `CLAUDE.md` | `# Project Guidelines` |
-| agents-md | `AGENTS.md` | `# Project Guidelines` |
-| cursor-rules | `.cursor/rules/actual-policies.mdc` | YAML frontmatter (`alwaysApply: true`) |
-
-Managed sections use markers: `<!-- managed:actual-start -->` / `<!-- managed:actual-end -->`.
-
-Merge behavior:
-- **New root file**: header + managed section
-- **New subdir file**: managed section only (no header)
-- **Existing with markers**: replace between markers, preserve surrounding content
-- **Existing without markers**: append managed section
-
-> For full format details and merge internals, see `references/output-formats.md`.
+> For configuration keys and validation rules, see `references/config-reference.md`.
 
 ## Reference Files
 
@@ -1098,11 +982,9 @@ Load these only when you need deeper detail on a specific topic:
 
 | File | When to Load |
 |------|-------------|
-| `references/sync-workflow.md` | Debugging sync failures, understanding sync internals |
 | `references/runner-guide.md` | Setting up a runner, model compatibility, runner-specific behavior |
 | `references/error-catalog.md` | Troubleshooting a specific error with full diagnosis steps |
 | `references/config-reference.md` | Looking up config keys, validation rules, dotpath syntax |
-| `references/output-formats.md` | Output format questions, managed section behavior, merge logic |
 | `references/platform-advisor.md` | Login/OAuth flow, scopes, multi-org selection, advisor poll model, org/repo scoping |
 | `references/adr-discovery.md` | Discovering ADRs in `docs/adr/` that Actual didn't write, normalizing and re-indexing them, the states `adr discover` reports |
 
@@ -1114,4 +996,5 @@ For anything not covered by this skill or its reference files, fetch the documen
 - **Actual.AI Plugin in depth**: https://docs.actual.ai/concepts/how-it-works, https://docs.actual.ai/concepts/plan-and-change-checks, https://docs.actual.ai/guides/overrides, https://docs.actual.ai/cli/rules, https://docs.actual.ai/sign-in and https://docs.actual.ai/resources/troubleshooting — the checks and `check-override`, `rules`, sign-in and troubleshooting
 - **ADR commands**: https://docs.actual.ai/cli/adr — writing and checking decisions with `actual adr`, and managing them in Actual AI
 - **docs.actual.ai index**: https://docs.actual.ai/llms.txt — one line per page of the docs for released versions, each linking the page's markdown
-- **adr-bot and the Advisor**: https://docs.actual.ai/guides/context-files-with-adr-bot and https://docs.actual.ai/guides/ask-the-advisor — their full reference
+- **Migrating from adr-bot**: https://docs.actual.ai/guides/context-files-with-adr-bot
+- **Advisor**: https://docs.actual.ai/guides/ask-the-advisor

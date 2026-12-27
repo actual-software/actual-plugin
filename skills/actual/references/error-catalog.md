@@ -59,8 +59,7 @@ A newer CLI can return an error this catalog doesn't list yet. Match it on its e
 | RunnerOutputParse | 1 | Runtime | Check model compatibility with runner |
 | RunnerTimeout | 1 | Runtime | Increase `invocation_timeout_secs` config |
 | ConfigError | 1 | Runtime | Check YAML syntax, run `actual config show` |
-| AnalysisEmpty | 1 | Runtime | Check project path and repo content |
-| TailoringValidationError | 1 | Runtime | Retry, or use `--no-tailor` |
+| TailoringValidationError | 1 | Runtime | Review the model refusal |
 | InternalError | 1 | Runtime | Report as bug |
 | TerminalIOError | 1 | Runtime | Check terminal capabilities |
 | AdrInvalid | 1 | Runtime | Fix each reason the message lists, then run it again |
@@ -228,14 +227,14 @@ export OPENAI_API_KEY="sk-..."
 
 ### NoRunnerAvailable
 
-**Cause**: `actual adr-bot` was called without `--runner` or a `runner` config value, and none of the candidate runners for the given model passed their environment probe. The error message lists each candidate and the reason it was skipped.
+**Cause**: A check was called without `--runner` or a `runner` config value, and none of the candidate runners for the given model passed their environment probe. The error message lists each candidate and the reason it was skipped.
 
 **Hint**: Install a runner (e.g. `npm install -g @anthropic-ai/claude-code`) or set an API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`).
 
 **Diagnosis**:
 ```bash
-# See exactly which runners were tried and why each failed:
-actual adr-bot 2>&1          # stderr shows the "Tried:" list
+# Inspect runner availability:
+actual doctor
 
 # Check which binaries are installed:
 which claude
@@ -258,14 +257,11 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 
 # For gpt/o-series models — set the OpenAI API key:
 export OPENAI_API_KEY="sk-..."
-
-# Alternatively, pin a specific runner with --runner to skip auto-detection:
-actual adr-bot --runner anthropic-api
 ```
 
 ### NotLoggedIn
 
-**Cause**: No valid Actual AI platform session — you have not run `actual login`, the stored credentials were cleared, or a token refresh failed. Raised by `actual advisor`, and by `actual whoami --check` when the auth server no longer accepts the sign-in. Signed out, `actual whoami` (with or without `--check`) reports "Not signed in to Actual AI" and exits 2. **Distinct from the runner-auth errors above** (`ClaudeNotAuthenticated` / `CodexNotAuthenticated` / `CursorNotAuthenticated`), which concern the coding-agent that `adr-bot` drives — not the platform.
+**Cause**: No valid Actual AI platform session — you have not run `actual login`, the stored credentials were cleared, or a token refresh failed. Raised by `actual advisor`, and by `actual whoami --check` when the auth server no longer accepts the sign-in. Signed out, `actual whoami` (with or without `--check`) reports "Not signed in to Actual AI" and exits 2. **Distinct from the runner-auth errors above** (`ClaudeNotAuthenticated` / `CodexNotAuthenticated` / `CursorNotAuthenticated`), which concern the coding-agent that the checks use — not the platform.
 
 **Display**: "Not signed in to Actual AI"
 
@@ -436,15 +432,11 @@ curl -I <api_url>   # test connectivity
 
 **Hint**: This may be a transient issue. Try again later. If persistent, check the API status page.
 
-**Diagnosis**: Run with `--verbose` and `--show-errors` for detailed error output.
-
 **Fix**: Retry. If persistent, check the API provider's status page.
 
 ### ServiceUnavailable
 
 **Cause**: The Actual AI API returned HTTP 503, indicating it is temporarily updating or unavailable.
-
-**Behavior**: The CLI automatically retries 3 times with increasing delays (10s, 30s, 60s), showing live TUI messages during each wait ("Actual AI API is updating — retrying in Xs (N/3)..."). If all retries fail, the error is surfaced as a graceful message.
 
 **Display**: "Actual AI API is being updated and will be available shortly"
 
@@ -457,8 +449,6 @@ The `login` and `advisor` commands surface the generic `ApiError` / `ApiResponse
 - **`HTTP 404` from `advisor` ("failed to parse error response")** — the command is pointed at the wrong base URL (e.g. the built-in prod default instead of your intended local/staging endpoint), so the path does not exist and the response body is not the expected error shape. **Fix**: set `ACTUAL_API_URL` or pass `--api-url` (see `platform-advisor.md` → Endpoint Configuration).
 - **`HTTP 400` on `org_id` from `advisor`** — the advisor requires a UUID `org_id`; if the signed-in org id is not a UUID, the request is rejected. **Fix**: pass `--org <uuid>`.
 - **`HTTP 401`** — surfaced as `NotLoggedIn` (run `actual login`), not as `ApiError`.
-
-These paths are reachable only by the platform commands; `adr-bot`'s `ApiError` / `ApiResponseError` come from the runner/tailoring API instead.
 
 ### AdrCreateUnconfirmed
 
@@ -524,7 +514,7 @@ These paths are reachable only by the platform commands; `adr-bot`'s `ApiError` 
 
 **Diagnosis**:
 ```bash
-actual adr-bot --verbose --show-errors  # get detailed output
+actual doctor
 # stderr from the runner subprocess is now included in the error message
 ```
 
@@ -575,34 +565,9 @@ cat "$(actual config path)"
 # Fix the YAML syntax, or delete to reset to defaults
 ```
 
-### AnalysisEmpty
-
-**Cause**: The analysis step produced no results, usually because the project path is empty or doesn't contain recognizable code.
-
-**Hint**: Check that you're running in the correct directory and that the repo has code content.
-
-**Diagnosis**:
-```bash
-pwd
-ls -la
-git log --oneline -5  # verify repo has commits
-```
-
-**Fix**: Ensure you're in the right directory. If using `--project`, verify the path exists.
-
 ### TailoringValidationError
 
-**Cause**: The tailored output failed validation checks (e.g., the AI produced structurally invalid output).
-
-**Hint**: Retry the sync. If persistent, use `--no-tailor` to skip AI tailoring.
-
-**Fix**:
-```bash
-# Retry
-actual adr-bot
-# Or skip tailoring
-actual adr-bot --no-tailor
-```
+The OpenAI runner reported a refusal. Read the reason before retrying the check.
 
 ### InternalError
 
@@ -614,7 +579,7 @@ actual adr-bot --no-tailor
 
 **Cause**: Failed to read from or write to the terminal (e.g., pipe closed, terminal capabilities missing).
 
-**Fix**: Ensure you're running in a proper terminal. Try `--no-tui` to disable TUI mode.
+**Fix**: Ensure you're running in a proper terminal.
 
 ### AdrInvalid
 
@@ -696,8 +661,6 @@ This is not an error. No action needed.
 
 **Diagnosis**:
 ```bash
-# Check permissions on output file location
-ls -la CLAUDE.md 2>/dev/null || echo "File does not exist"
 ls -la . | head -5  # check directory permissions
 df -h .  # check disk space
 ```
@@ -756,9 +719,13 @@ Not an `ActualError`, so it has no error panel and the drift check doesn't track
 
 ## Not in This Catalog
 
-The CLI defines these errors, but a user never sees them as an exit code, so they have no entry above:
+Actual CLI 0.27.0 removed two errors from 0.21.0 along with `adr-bot`:
 
-- `SemgrepNotFound`: never returned. `actual adr-bot` warns and carries on without semgrep.
+- `AnalysisEmpty`: the old analyzer found no project to process.
+- `SemgrepNotFound`: the old scanner was unavailable.
+
+The CLI handles these errors internally:
+
 - `RuleRankInvalid`: handled inside the rule ranking, which falls back to its first pass. It shows as a "Stage 2: failed" line, not as an exit code.
 - `RuleCheckInvalid`: retried, then reported as "Could not check" with exit 0, and the plugin's checks let the turn through.
 
