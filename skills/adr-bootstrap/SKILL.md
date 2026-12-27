@@ -91,11 +91,13 @@ It sorts the files under `docs/adr/`, the only folder the CLI reads. Other ADR t
 - MADR: `docs/decisions/`.
 - log4brains: the `adrFolder` in `.log4brains.yml`, and its packages' folders in a monorepo.
 - Backstage: the folder a `backstage.io/adr-location` annotation in a `catalog-info.yaml` names.
-- `docs/adrs/`, `docs/architecture/decisions/`, `architecture/decisions/`, `adr/` and `decisions/`.
+- `docs/adrs/`, `docs/decision-records/`, `docs/architecture/decisions/`, `architecture/decisions/`, `adr/` and `decisions/`.
 
 An ADR there is a Markdown file named like `0001-use-postgres.md`, or one with Status, Context, Decision and Consequences headings or MADR's front matter. Indexes and templates (`README.md`, `index.md`, `template.md`) aren't ADRs.
 
-When `discover` lists nothing to normalize and no such folder holds an ADR, go to step 3. Otherwise preview the files under `docs/adr/`, writing nothing and running no model:
+When none of those folders holds an ADR, search the rest of `docs/` before deciding there are none: teams keep ADRs under names no list covers. Look at every Markdown file under `docs/`, leaving out `docs/adr/` (`discover` sorted it), `docs/adr/drafts/` and `docs/adr-archive/` (see "Many files written elsewhere"). There a file is an ADR only when it has Status, Context and Decision headings or MADR's front matter: a numbered name alone doesn't count, since numbered tutorials, RFCs and release notes are common under `docs/`. Indexes and templates still aren't ADRs. Count the ADRs this finds by folder, and treat each folder as one on the list above.
+
+When `discover` lists nothing to normalize, no listed folder holds an ADR and the search of `docs/` finds none, go to step 3. Otherwise preview the files under `docs/adr/`, writing nothing and running no model:
 
 ```bash
 actual adr normalize --all --dry-run --no-model --json
