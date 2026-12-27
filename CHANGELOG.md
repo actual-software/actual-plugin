@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- Before sending your decision files to Actual AI with `actual adr create --all`, your agent names the accepted files that will govern immediately. Drafts stay drafts. See [Send every decision file to Actual AI](https://docs.actual.ai/guides/write-and-draft-decisions#send-every-decision-file-to-actual-ai)
+- Before sending your decision files to Actual AI with `actual adr create --all`, your agent names every decision that will govern immediately, including those whose ADR headers omit the status. Drafts stay drafts. See [Send every decision file to Actual AI](https://docs.actual.ai/guides/write-and-draft-decisions#send-every-decision-file-to-actual-ai)
 - In the `actual` skill, the `actual impl-check` row now notes that piped stdin is read until it closes (and an empty pipe counts as nothing to check even on a dirty tree), so callers in piped shells should add `< /dev/null`. Thanks @georgeu2000. See [impl-check](https://docs.actual.ai/cli/impl-check).
 
 ### Added
