@@ -16,7 +16,7 @@ Deep reference for all 5 runners. Load this when setting up a runner, troublesho
 
 ## Overview
 
-Runners are the AI backends that power `actual adr-bot`'s tailoring step. Each runner connects to a different AI provider or local CLI tool.
+Runners are the AI backends that check plans and changes against your rules.
 
 | Runner | Type | Binary | Auth Method | Default Model |
 |--------|------|--------|-------------|---------------|
@@ -49,7 +49,7 @@ claude auth login
 actual auth
 ```
 
-Returns auth status. If not authenticated, the error `ClaudeNotAuthenticated` (exit code 2) is returned during sync.
+Returns auth status. If not authenticated, the error `ClaudeNotAuthenticated` (exit code 2) is returned.
 
 ### Model Compatibility
 

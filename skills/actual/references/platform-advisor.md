@@ -1,6 +1,6 @@
 # Platform Identity & Advisor Reference
 
-Deep reference for the Actual AI platform commands — `login`, `logout`, `whoami`, and `advisor`. Load this when signing in, troubleshooting the OAuth flow, scoping an advisor query, or wiring the CLI to a local mock. These are **separate from `actual auth`**, which only checks the local coding-agent/runner used by `adr-bot`.
+Deep reference for the Actual AI platform commands — `login`, `logout`, `whoami`, and `advisor`. Load this when signing in, troubleshooting the OAuth flow, scoping an advisor query, or wiring the CLI to a local mock. These are **separate from `actual auth`**, which only checks the local coding-agent/runner used by the checks.
 
 ## Table of Contents
 
@@ -22,12 +22,12 @@ Two unrelated notions of "auth" exist in this CLI. Do not conflate them:
 
 | | Runner auth (`actual auth`) | Platform identity (`actual login`) |
 |---|---|---|
-| What it checks | The local coding-agent/runner (claude / codex / cursor) used by `adr-bot` | Your Actual AI account + organization |
+| What it checks | The local coding-agent/runner (claude / codex / cursor) used by the checks | Your Actual AI account + organization |
 | How you authenticate | `claude auth login`, `OPENAI_API_KEY`, etc. | Browser OAuth via `actual login` |
-| Used by | `actual adr-bot` (tailoring) | `actual advisor` (and future platform commands) |
+| Used by | `actual plan-check` and `actual impl-check` | `actual advisor` (and future platform commands) |
 | Stored where | Provider-specific (agent config, env vars) | `StoredCredentials` under the actual config dir |
 
-`adr-bot` does **not** require `actual login`; `advisor` does **not** require runner auth.
+The checks do **not** require `actual login`; `advisor` does **not** require runner auth.
 
 ## Endpoint Configuration
 
