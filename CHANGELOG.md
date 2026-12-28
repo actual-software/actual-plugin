@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - When a session starts without the CLI, the plugin leaves an existing file or link at `~/.local/bin/actual` in place, even if it appears during the download. See [Install the CLI](https://docs.actual.ai/install-cli)
 
+### Fixed
+- When the Actual CLI cannot run, the hook fallback now recognizes hidden regular Markdown rule files and ignores directories, symlinks and a bare `.md`, matching the CLI's rule-file check. See [Hooks](https://docs.actual.ai/plugin/hooks)
+
 ## [4.0.0] - 2026-12-23
 
 ### Added
