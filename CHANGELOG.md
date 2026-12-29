@@ -6,20 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [4.0.1] - 2026-12-29
+
 ### Fixed
+- When you accept a decision while signed out, `adr-draft` and `adr-bootstrap` now pass `--status accepted` so the CLI creates the rule file even when it defaults to a draft. If the decision still has no rule file, your agent tells you it doesn't govern yet. See [adr-draft](https://docs.actual.ai/plugin/skills/adr-draft) ([#233](https://github.com/actual-software/actual-plugin/pull/233)).
 - When an Amp turn fails or you cancel it, Actual checks the changes it left behind, including commits. If Amp skips the check, Actual catches up at your next prompt in the same session. You see any conflicts or a warning if the check couldn't run. The turn stays stopped. See [Plan and change checks](https://docs.actual.ai/concepts/plan-and-change-checks)
 - Amp picks up rules you add or remove without a restart and uses the folder you set in `ACTUAL_RULES_DIR`. With the CLI installed, the first prompt can generate missing rules from accepted decisions in the workspace checkout. Thanks to @myousefi2016 (#249, #254). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
 - Amp now checks commits in each checkout your agent edits or uses as a shell working directory, even if the workspace itself is outside Git. If Actual can’t record the starting revision, Amp refuses edits there and leaves shell commands available for repairs. Thanks to @myousefi2016 (#251). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
 - Amp now shows your agent the applicable rules alongside a successful `edit_file` diff or an edit error. When Amp reports a cancellation, the plugin includes the rules in that result too. If one repository refuses a patch, the refusal includes rules already collected from the others. Thanks @myousefi2016 for [#261](https://github.com/actual-software/actual-plugin/pull/261). See [Amp](https://docs.actual.ai/install-plugin#amp)
+- When a session starts without the CLI, the plugin leaves an existing file or link at `~/.local/bin/actual` in place, even if it appears during the download. See [Install the CLI](https://docs.actual.ai/install-cli)
 
 ### Changed
 - In the `actual` skill, the `actual impl-check` row now notes that piped stdin is read until it closes (and an empty pipe counts as nothing to check even on a dirty tree), so callers in piped shells should add `< /dev/null`. Thanks @georgeu2000. See [impl-check](https://docs.actual.ai/cli/impl-check).
-
-### Added
-- The first Claude Code or Codex session you start tells you once that the Actual CLI sends telemetry for free reports about ADR use and effectiveness, and how to turn it off, which also stops your agent's end-of-turn question about which decisions it used, so it no longer runs the `actual rules report-use` command the plugin approves for that answer. When you sign in with `ACTUAL_TOKEN` or to another organization, a session start says once what signing in changes. Nothing is shown on a resume, compact, clear or fork, in a `claude -p` run or unattended mode, or with telemetry off. The CLI shows it through `actual hook session_start`, so it needs the Actual CLI release after 0.26.0. Prompted by @pdej7 in [#158](https://github.com/actual-software/actual-plugin/issues/158). See [Privacy and telemetry](https://docs.actual.ai/resources/privacy-and-telemetry)
-
-### Fixed
-- When a session starts without the CLI, the plugin leaves an existing file or link at `~/.local/bin/actual` in place, even if it appears during the download. See [Install the CLI](https://docs.actual.ai/install-cli)
 
 ## [4.0.0] - 2026-12-23
 
@@ -47,7 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Your agent no longer tells you that Actual AI will open a pull request to write or update your rule files after you save or change a decision. Actual AI doesn't open those pull requests any more, and `actual adr refresh` writes the rule files. See [Decisions and rule files](https://docs.actual.ai/concepts/decisions-and-rule-files)
 
 ### Fixed
-- Signed out, the adr-draft skill, and the adr-bootstrap skill that creates through it, pass `--status accepted` when you say yes to an ADR, so it governs at once as the skill told you. On CLI versions that default agent-created decisions to drafts, `create` without an explicit status writes no rule file. If the CLI still returns a draft, the skill tells you the ADR doesn't govern yet. See [The adr-draft skill](https://docs.actual.ai/plugin/skills/adr-draft)
 - When `actual adr discover` lists a rule file whose header names no decision, your agent now tells you that no refresh updates or removes it while the checks still enforce it, and asks whether to delete it or keep it; it deletes the file only if you say so. Needs the Actual CLI release after 0.23.0, which lists these files. See [Rule files that name no decision](https://docs.actual.ai/cli/adr#rule-files-that-name-no-decision)
 - A Windows line-ending setting (`core.autocrlf`) no longer makes your copy of the plugin differ from the release, including a copy installed before this release once it updates (#141). See [Install the plugin](https://docs.actual.ai/install-plugin#how-updates-are-checked)
 - When the end-of-turn check blocks and you choose **Fix it** in the dialog, your agent fixes only the lines it changed in this task. Whether you choose **Fix it** or type your own answer, if a quoted line isn't one it changed, it leaves that line alone and asks you what to do. The check looks at every uncommitted change in the checkout, so in a checkout another person or agent also works in, it can quote their lines. Before, choosing **Fix it** could make your agent rewrite or delete another person's or agent's uncommitted work. Your choice still outranks an earlier "build it exactly as asked". The dialog's fallback question for older CLIs now reads "The changes in this working tree break…", as newer CLIs word it. Reported by @yashgix in [actual-cli#1179](https://github.com/actual-software/actual-cli/issues/1179). See [Overrides](https://docs.actual.ai/guides/overrides)
