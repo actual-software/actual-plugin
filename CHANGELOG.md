@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Fixed
-- After you approve an accepted decision while signed out, `adr-draft` now asks the CLI to accept it explicitly. The `actual` skill also distinguishes a local draft from a decision with a rule file. See [Write and draft decisions](https://docs.actual.ai/guides/write-and-draft-decisions)
+- When you choose to accept a decision while signed out, `adr-draft` passes `--status accepted` so you get a rule file. The `actual` skill also explains local drafts, which require Actual CLI 0.27.0 or later. See [Write and draft decisions](https://docs.actual.ai/guides/write-and-draft-decisions)
 - When an Amp turn fails or you cancel it, Actual checks the changes it left behind, including commits. If Amp skips the check, Actual catches up at your next prompt in the same session. You see any conflicts or a warning if the check couldn't run. The turn stays stopped. See [Plan and change checks](https://docs.actual.ai/concepts/plan-and-change-checks)
 - Amp picks up rules you add or remove without a restart and uses the folder you set in `ACTUAL_RULES_DIR`. With the CLI installed, the first prompt can generate missing rules from accepted decisions in the workspace checkout. Thanks to @myousefi2016 (#249, #254). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
 - Amp now checks commits in each checkout your agent edits or uses as a shell working directory, even if the workspace itself is outside Git. If Actual can’t record the starting revision, Amp refuses edits there and leaves shell commands available for repairs. Thanks to @myousefi2016 (#251). See [Install the plugin](https://docs.actual.ai/install-plugin#amp).
