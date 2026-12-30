@@ -34,7 +34,7 @@ jobs:
           # the commit its tag names.
           fetch-depth: 0
       # amp/check-actual.ts runs as TypeScript, which Node does from 24.
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Check harness prerequisites
